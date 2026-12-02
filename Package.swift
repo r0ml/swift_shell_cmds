@@ -33,6 +33,9 @@ let package = Package(
 
 // just removed
 //      .package(url: "https://github.com/swiftlang/swift-subprocess.git", branch: "main"),
+
+      // for the commands that write their results through libxo (w)
+      .package(url: "https://github.com/r0ml/libxo", branch: "main"),
   ],
 
   targets:
@@ -57,7 +60,11 @@ func generateTargets() -> [Target] {
     for i in cd {
       if i == ".DS_Store" { continue }
       if skipForNow.contains(i) { continue }
-      let t = Target.executableTarget(name: i, dependencies: [.product(name: "CMigration", package: "CMigration")] )
+      var deps : [Target.Dependency] = [.product(name: "CMigration", package: "CMigration")]
+      if i == "w" {
+        deps += [.product(name: "xo", package: "libxo")]
+      }
+      let t = Target.executableTarget(name: i, dependencies: deps )
         res.append(t)
     }
     return res
