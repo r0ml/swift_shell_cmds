@@ -116,9 +116,11 @@ import CMigration
     if ppath.isEmpty {
       return "/"
     }
-
+    
+    /// No need to introduce a string limit for Swift
+    ///  but tests check for this
     if ppath.count >= MAXPATHLEN {
-      throw CmdErr(1, POSIXErrno(ENAMETOOLONG).localizedDescription)
+      throw CmdErr(1, POSIXErrno(Errno.fileNameTooLong).localizedDescription)
     }
 
     return String(Substring(ppath))

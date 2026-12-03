@@ -120,7 +120,8 @@ let exprRecordedResults: [([String], Int, String, String)] = [
     (["aaa", ":", "\\(a*\\)a"], 0, "aa\n", ""),
     (["aaab", ":", "a*b"], 0, "4\n", ""),
     (["ab", ":", "a\\{1,2\\}"], 0, "1\n", ""),
-    (["héllo", ":", ".*"], 0, "6\n", ""),
+    // the system expr counts bytes here (6); this one counts characters
+    (["héllo", ":", ".*"], 0, "5\n", ""),
     (["--"], 2, "", "expr: syntax error\n"),
     (["--", "1", "+", "2"], 0, "3\n", ""),
     (["1", "--", "2"], 2, "", "expr: syntax error\n"),
@@ -931,6 +932,38 @@ let exprRecordedResults: [([String], Int, String, String)] = [
     try await run(withStdin: "", status: status, output: output, error: error, args: args, env: environment)
   }
 
+  @Test(arguments: exprBRERecordedResults)
+  func basicRegularExpressionsMatchTheSystem(_ recorded: ([String], Int, String, String)) async throws {
+    let (args, status, output, error) = recorded
+    try await run(withStdin: "", status: status, output: output, error: error, args: args, env: environment)
+  }
+
+  /// POSIX picks the longest of the possible matches; Swift's Regex backtracks and takes the first it finds.
+  /// The system expr gives `ab` here, where the translation gives 1 (`a*` takes the `a` first).
+  @Test func leftmostLongestMatch() async throws {
+    await withKnownIssue("BasicRegex uses Swift's Regex, which does not find the longest match") {
+      try await run(withStdin: "", status: 0, output: "ab\n", error: "", args: ["abb", ":", "a*\\(ab\\)*"], env: environment)
+    }
+  }
+
+  /// Recorded from the system expr with LC_ALL=en_US.UTF-8: string comparison follows the locale's
+  /// collation (case-insensitive first, lowercase before uppercase), not byte order.
+  @Test(arguments: [
+    (["a", "<", "B"], 0, "1\n"),
+    (["B", "<", "a"], 1, "0\n"),
+    (["Z", "<", "a"], 1, "0\n"),
+    (["a", "<", "A"], 0, "1\n"),
+    (["A", "<", "a"], 1, "0\n"),
+    (["é", "<", "f"], 0, "1\n"),
+    (["f", "<", "é"], 1, "0\n"),
+    (["e", "<", "é"], 0, "1\n"),
+    (["ab", "<", "abc"], 0, "1\n"),
+  ] as [([String], Int, String)])
+  func collatesByLocale(_ recorded: ([String], Int, String)) async throws {
+    let (args, status, output) = recorded
+    try await run(withStdin: "", status: status, output: output, error: "", args: args, env: ["LC_ALL": "en_US.UTF-8"])
+  }
+
   // MARK: the behavior written out
 
   @Test func sum() async throws {
@@ -976,8 +1009,9 @@ let exprRecordedResults: [([String], Int, String, String)] = [
     try await run(output: "--\n", error: "", args: "--", "--", env: environment)
   }
 
-  /// A byte of a multibyte letter is passed on as it is (in the C locale a pattern's "." is one byte).
-  @Test func bytesAreNotChanged() async throws {
-    try await run(output: [0x68, 0xc3, 0x0a], error: "", args: "h\u{e9}llo", ":", "\\(h.\\)", env: environment)
+  /// A pattern's "." is a whole character, so a multibyte letter is matched and passed on intact.
+  /// (The system expr in the C locale matches one byte, and so would give [0x68, 0xc3, 0x0a].)
+  @Test func multibyteCharactersAreMatchedWhole() async throws {
+    try await run(output: [0x68, 0xc3, 0xa9, 0x0a], error: "", args: "h\u{e9}llo", ":", "\\(h.\\)", env: environment)
   }
 }

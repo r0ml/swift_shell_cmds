@@ -11,8 +11,6 @@
 
 import CMigration
 
-import Darwin
-
 /// POSIX specifies a specific error code for syntax errors.  We exit with this code for all errors.
 let ERR_EXIT = 2
 
@@ -55,12 +53,10 @@ final class Val {
   @discardableResult
   func toInteger() -> Bool {
     if kind == .numericString {
-      errno = 0
-      let value = (s + [0]).withUnsafeBufferPointer { b in
-        b.baseAddress!.withMemoryRebound(to: CChar.self, capacity: b.count) { strtoimax($0, nil, 10) }
-      }
-      if errno != ERANGE {
-        i = Int(value)
+      // the text is already known to be an optional minus sign and digits, so the only way
+      // for this to fail is for the value not to fit in an Int
+      if let value = Int(text) {
+        i = value
         kind = .integer
       }
     }
@@ -296,13 +292,7 @@ enum Token {
     if a.kind == .string || b.kind == .string {
       a.toString()
       b.toString()
-      return Int((a.s + [0]).withUnsafeBufferPointer { x in
-        (b.s + [0]).withUnsafeBufferPointer { y in
-          x.baseAddress!.withMemoryRebound(to: CChar.self, capacity: x.count) { xp in
-            y.baseAddress!.withMemoryRebound(to: CChar.self, capacity: y.count) { strcoll(xp, $0) }
-          }
-        }
-      })
+      return collate(a.s, b.s)
     }
     a.assertToInteger()
     b.assertToInteger()
@@ -369,57 +359,79 @@ enum Token {
     b.toString()
 
     /* compile regular expression */
-    var rp = regex_t()
-    let pattern = cstring(b.s) + [0]
-    let eval = pattern.withUnsafeBufferPointer { p in
-      p.baseAddress!.withMemoryRebound(to: CChar.self, capacity: p.count) { regcomp(&rp, $0, 0) }
+    let regex: BasicRegex
+    do {
+      regex = try BasicRegex(String(decoding: cstring(b.s), as: UTF8.self))
+    } catch {
+      errx(ERR_EXIT, error.message)
     }
-    if eval != 0 {
-      var errbuf = [CChar](repeating: 0, count: 256)
-      regerror(eval, &rp, &errbuf, errbuf.count)
-      errx(ERR_EXIT, String(cString: errbuf))
-    }
-    defer { regfree(&rp) }
 
     /* compare string against pattern */
     /* remember that patterns are anchored to the beginning of the line */
-    var rm = [regmatch_t](repeating: regmatch_t(), count: 2)
-    let subject = cstring(a.s) + [0]
-    let matched = subject.withUnsafeBufferPointer { p in
-      p.baseAddress!.withMemoryRebound(to: CChar.self, capacity: p.count) { regexec(&rp, $0, 2, &rm, 0) }
-    } == 0 && rm[0].rm_so == 0
-    if matched {
-      if rm[1].rm_so >= 0 {
-        let v = Val(bytes: Array(subject[Int(rm[1].rm_so)..<Int(rm[1].rm_eo)]))
+    let subject = String(decoding: cstring(a.s), as: UTF8.self)
+    if let m = regex.prefixMatch(in: subject) {
+      if let group = m.groups.first, let range = group {
+        let v = Val(string: String(subject[range]))
         v.kind = .string  /* 8319378 */
         return v
       }
-      return Val(integer: Int(rm[0].rm_eo))
+      // how much was matched, in characters
+      return Val(integer: subject.distance(from: subject.startIndex, to: m.range.upperBound))
     }
-    if rp.re_nsub == 0 {
+    if regex.groupCount == 0 {
       return Val(integer: 0)
     }
     return Val(string: "")
+
+    /*
+     The same operation using the system regcomp(3) and regexec(3), through CMigration's POSIXRegex.  It works on
+     bytes and finds the leftmost-longest match exactly as the C library does, which BasicRegex (a translation to
+     Swift's Regex) does not always do.  Kept as a fallback in case the translation proves insufficient.
+
+    let regex: POSIXRegex
+    do {
+      regex = try POSIXRegex(cstring(b.s))
+    } catch {
+      errx(ERR_EXIT, error.message)
+    }
+
+    let subject = cstring(a.s)
+    if let m = regex.firstMatch(in: subject), let whole = m[0], whole.lowerBound == 0 {
+      if regex.groupCount > 0, let group = m[1] {
+        let v = Val(bytes: Array(subject[group]))
+        v.kind = .string  /* 8319378 */
+        return v
+      }
+      return Val(integer: whole.upperBound)
+    }
+    if regex.groupCount == 0 {
+      return Val(integer: 0)
+    }
+    return Val(string: "")
+     */
   }
 
   // MARK: the command
 
   func runCommand() throws(CmdErr) {
-    setlocale(LC_ALL, "")
     argv = options.args
 
     let result = evaluate()
 
+    let line: [UInt8]
     if result.toInteger() {
-      fputs("\(result.i)\n", stdout)
+      line = Array("\(result.i)\n".utf8)
     } else {
-      let line = cstring(result.s) + [10]
-      line.withUnsafeBufferPointer { _ = fwrite($0.baseAddress, 1, $0.count, stdout) }
+      line = cstring(result.s) + [10]
     }
 
     let zero = result.isZeroOrNull()
-    if ferror(stdout) != 0 || fflush(stdout) != 0 {
-      err(1, "stdout")
+    do {
+      try FileDescriptor.standardOutput.writeAll(line)
+    } catch let e as Errno {
+      throw CmdErr(1, "stdout: \(POSIXErrno(e).localizedDescription)")
+    } catch {
+      throw CmdErr(1, "stdout: \(error)")
     }
     if zero {
       throw CmdErr(1)

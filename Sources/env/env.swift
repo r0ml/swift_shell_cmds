@@ -35,8 +35,6 @@
 
 import CMigration
 
-import Darwin
-
 @main final class Env : ShellCommand {
     // from envopts.swift
     var env_verbosity : Int = 0
@@ -79,8 +77,10 @@ usage: env [-0iv] [-C workdir] [-P utilpath] [-S string]
       case "0":
           opts.term = "\0"
       case "C":
-          if chdir(optarg) < 0 {
-            err(ExitCode.EXIT_CANCELED.rawValue, "cannot change directory to '\(optarg)'")
+          do {
+            try Environment.changeDirectory(FilePath(optarg))
+          } catch {
+            throw CmdErr(ExitCode.EXIT_CANCELED.rawValue, "cannot change directory to '\(optarg)'")
           }
       case "P":
           opts.altpath = optarg
@@ -110,7 +110,7 @@ usage: env [-0iv] [-C workdir] [-P utilpath] [-S string]
 
     if want_clear {
       for k in Environment.getenv().keys {
-        Darwin.unsetenv(k)
+        try? Environment.unsetenv(k)
       }
       if env_verbosity != 0 {
         print("#env clearing environ", to: &se)
@@ -143,10 +143,15 @@ usage: env [-0iv] [-C workdir] [-P utilpath] [-S string]
 
     guard let oargv = args.first else {
       // no utility: print the environment, in its original order
-      var ptr = environ
+/*      var ptr = environ 
       while let current = ptr.pointee {
         print(String(cString: current), terminator: String(options.term))
         ptr = ptr.advanced(by: 1)
+      }
+      return
+ */
+      for (k, v) in Environment.getenv() {
+        print("\(k)=\(v)", terminator: String(options.term) )
       }
       return
     }
@@ -156,9 +161,7 @@ usage: env [-0iv] [-C workdir] [-P utilpath] [-S string]
     }
 
     var argv = oargv
-    if let altpath = options.altpath {
-      argv = search_paths(altpath, argv)
-    } else if let found = searchPath(for: argv) {
+    if let found = searchPath(for: argv, in: options.altpath) {
       argv = found
     } else {
       throw CmdErr(ExitCode.EXIT_ENOENT.rawValue, "\(oargv): No such file or directory")
@@ -175,8 +178,8 @@ usage: env [-0iv] [-C workdir] [-P utilpath] [-S string]
       result = try await DarwinProcess().run(argv, withStdin: FileDescriptor.standardInput, args: Array(args.dropFirst()), output: (.standardOutput, .standardError))
     } catch let e as POSIXErrno {
       // like the original: 127 if the utility doesn't exist, 126 if it exists but can't be run
-      let status = e.code == ENOENT ? ExitCode.EXIT_ENOENT : ExitCode.EXIT_CANNOT_INVOKE
-      throw CmdErr(status.rawValue, "\(oargv): \(String(cString: strerror(e.code)))")
+      let status = e.code == Errno.noSuchFileOrDirectory.rawValue ? ExitCode.EXIT_ENOENT : ExitCode.EXIT_CANNOT_INVOKE
+      throw CmdErr(status.rawValue, e.localizedDescription)
     } catch {
       throw CmdErr(ExitCode.EXIT_CANNOT_INVOKE.rawValue, "\(oargv): \(error)")
     }
