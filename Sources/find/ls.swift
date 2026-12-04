@@ -56,16 +56,15 @@ extension find {
     } else {
       line += pad(String(sb.size), 8) + " "
     }
-    print(line, terminator: "")
-    printtime(sb.st_mtim.tv_sec)
-    print(name, terminator: "")
+    line += formatTime(sb.st_mtim.tv_sec)
+    line += name
     if sb.type == .symbolicLink {
-      printlink(accpath)
+      line += linkTarget(accpath)
     }
-    print("")
+    emit(line)
   }
   
-  func printtime(_ ftime: Int) {
+  func formatTime(_ ftime: Int) -> String {
     let lnow = DateTime().secs
     var format: String
     // month before day, matching the system find
@@ -77,18 +76,17 @@ extension find {
     } else {
       format = d_first != 0 ? "%e %b  %Y " : "%b %e  %Y "
     }
-    if let t = POSIXtime(local: DateTime(ftime)) {
-      print(t.formatted(format), terminator: "")
-    } else {
-      print("bad date val ", terminator: "")
+    guard let t = POSIXtime(local: DateTime(ftime)) else {
+      return "bad date val "
     }
+    return t.formatted(format)
   }
   
-  func printlink(_ name: String) {
+  func linkTarget(_ name: String) -> String {
     if let pp = try? readlink(name) {
-      print(" -> \(pp)", terminator: "")
-    } else {
-      warn(name)
+      return " -> \(pp)"
     }
+    warn(name)
+    return ""
   }
 }

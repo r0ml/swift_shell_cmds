@@ -339,16 +339,19 @@ extension find {
     }
     
     if isdepth == 0 || ftsoptions.contains(.NOSTAT) {
+      flushOut()
       errx(1, "-delete: insecure options got turned on")
     }
     
     if !ftsoptions.contains(.PHYSICAL) || ftsoptions.contains(.LOGICAL) {
+      flushOut()
       errx(1, "-delete: forbidden when symlinks are followed")
     }
     
     if entry.level > CMigration.FTS_ROOTLEVEL {
       let accpath = entry.accpath
       if accpath.contains("/") {
+        flushOut()
         errx(1, "-delete: \(accpath): relative path potentially not safe")
       }
     }
@@ -512,8 +515,8 @@ extension find {
         return false
       }
       
-      fflush(Darwin.stdout)
-      fflush(Darwin.stderr)
+      // the command writes straight to the terminal, so everything printed so far has to be out first
+      flushOut()
       
       // -exec runs in the directory find was started in; -execdir runs in the directory
       // containing the file, which is where fts has already changed to.
@@ -1197,7 +1200,7 @@ extension find {
   }
   
   func f_print(_ plan: PLAN, _ entry: inout FTSEntry) -> Bool {
-    print(entry.path)
+    emit(entry.path)
     return true
   }
   
@@ -1207,7 +1210,7 @@ extension find {
   }
   
   func f_print0(_ plan: PLAN, _ entry: inout FTSEntry) -> Bool {
-    print(entry.path, terminator: "\0")
+    emit(entry.path, terminator: "\0")
     return true
   }
   
@@ -1237,6 +1240,7 @@ extension find {
           Darwin.regerror(errcode, &pre, errbuf.baseAddress, errbuf.count)
           let rx = plan.flags & F_IGNCASE != 0 ? "-iregex" : "-regex"
           let errstr = String(cString: errbuf.assumingMemoryBound(to: CChar.self).baseAddress!)
+          flushOut()
           errx(1, "\(rx): \(errstr)")
         }
       }
@@ -1506,6 +1510,7 @@ extension find {
   
   func f_quit(_ plan: PLAN, _ entry: inout FTSEntry) -> Bool {
     finish_execplus()
+    flushOut()
     exit(exitstatus)
   }
 }

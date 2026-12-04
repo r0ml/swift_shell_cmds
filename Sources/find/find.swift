@@ -308,7 +308,7 @@ extension find {
         }
         fallthrough
         case .ERR:
-        fflush(stdout)
+        flushOut()
           warnx("\(entryz.path): \(entryz.errno.localizedDescription)")
         exitstatus = 1
         continue
@@ -322,7 +322,7 @@ extension find {
       }
       
       if (options.isxargs != 0) && entryz.path.contains(where: { " \t\n\\'\"".contains($0) }) {
-        fflush(Darwin.stdout)
+        flushOut()
         warnx("\(entryz.path): illegal path")
         exitstatus = 1
         continue

@@ -197,14 +197,38 @@ var exitstatus : Int32 = 0
     }
     
     let ch = find_execute(plan: find_formplan( &opts.args ), paths: p)
-    if ferror(stdout) != 0 || fflush(stdout) != 0 {
-      err(1, "stdout")
-    }
+    flushOut()
     if ch != 0 {
       throw CmdErr(Int(ch))
     }
   }
   
+  /// Standard output.  It is buffered here rather than by the C library, so it has to be flushed before anything
+  /// else is written to the terminal (warnings, the output of a command run by -exec) and before exiting.
+  var out = FileStream(FileDescriptor.standardOutput)
+
+  /// Writes `text` and `terminator` to standard output.
+  func emit(_ text: String, terminator: String = "\n") {
+    do {
+      try out.write(Array(text.utf8) + Array(terminator.utf8))
+    } catch {
+      outputFailed(error)
+    }
+  }
+
+  /// Writes out whatever is waiting in the buffer for standard output.
+  func flushOut() {
+    do {
+      try out.flush()
+    } catch {
+      outputFailed(error)
+    }
+  }
+
+  private func outputFailed(_ error: POSIXErrno) -> Never {
+    errx(1, "stdout: \(POSIXErrno(error.code).description)")
+  }
+
   var usage = """
 usage: find [-H | -L | -P] [-EXdsx] [-f path] path ... [expression]
        find [-H | -L | -P] [-EXdsx] -f path [path ...] [expression]

@@ -517,6 +517,15 @@ import Darwin
     try await run(status: 1, args: ["-s", ".", "-flags", "-nodump,nosuchflag"], cd: root)
   }
 
+  /// What find has printed has to be written out before a command it runs, so the two stay in order
+  /// even though standard output is a pipe here.
+  @Test func printStaysInOrderWithExec() async throws {
+    let root = try makeFixture()
+    defer { rm(root) }
+    try await run(output: "./a/b/f2.txt\nchild\n./a/f1.txt\nchild\n./d/lines.txt\nchild\n./sp ace/file name.txt\nchild\n",
+                  args: ["-s", ".", "-name", "*.txt", "-print", "-exec", "echo", "child", ";"], cd: root)
+  }
+
   @Test func print0() async throws {
     let root = try makeFixture()
     defer { rm(root) }
