@@ -56,7 +56,7 @@ var exitstatus : Int32 = 0
 */
 
 @main final class find : ShellCommand {
-  var now = Darwin.time_t()
+  var now = 0   // time_t: seconds since the epoch
   var exitstatus : Int32 = 0
 
   // FIXME: these should really be CommandOptions
@@ -77,9 +77,6 @@ var exitstatus : Int32 = 0
   var options : CommandOptions!
 
   var unix2003_compat = true
-  
-  // from find.swift
-  var tree: UnsafeMutablePointer<FTS>?      /* pointer to top of FTS hierarchy */
   
   // from function.swift
   let FIND_SIZE : Int64 = 512
@@ -104,7 +101,7 @@ var exitstatus : Int32 = 0
     var opts = CommandOptions()
     var Hflag, Lflag : Bool
 
-    Darwin.time(&now) /* initialize the time-of-day */
+    now = DateTime().secs /* initialize the time-of-day */
     
 #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
     unix2003_compat = true // COMPAT_MODE("bin/find", "unix2003")
@@ -189,31 +186,23 @@ var exitstatus : Int32 = 0
     
   func runCommand() throws(CmdErr) {
     var opts = options!
-    var cwdbuf = [CChar](repeating: 0, count: Int(PATH_MAX))
-    if getcwd(&cwdbuf, cwdbuf.count) != nil {
-      startdir = String(cString: cwdbuf)
+    if let cwd = try? Environment.currentDirectory() {
+      startdir = cwd.string
     }
-    let dotfd = open(".", O_RDONLY | O_CLOEXEC, 0)
-    if dotfd < 0 {
+    // if the current directory can't be opened, fts must not change into directories
+    if let dotfd = try? FileDescriptor.open(".", .readOnly, options: .closeOnExec) {
+      try? dotfd.close()
+    } else {
       ftsoptions.insert(.NOCHDIR)
     }
     
-#if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
-//    var gg = p.map { $0.withCString { strdup($0)} }
-    
-    let ch = 
-//    gg.withUnsafeMutableBfufferPointer { pp in
-    find_execute(plan: find_formplan( &opts.args ), paths: p)
-//    }
+    let ch = find_execute(plan: find_formplan( &opts.args ), paths: p)
     if ferror(stdout) != 0 || fflush(stdout) != 0 {
       err(1, "stdout")
     }
     if ch != 0 {
       throw CmdErr(Int(ch))
     }
-#else
-    exit(find_execute(find_formplan(CommandLine.arguments), start))
-#endif
   }
   
   var usage = """

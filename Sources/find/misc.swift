@@ -51,7 +51,6 @@ func brace_subst(_ orig: String, _ path: String) -> String {
 func queryuser(_ argv: [String]) -> Bool {
   var se = FileDescriptor.standardError
   print("\"\(argv.joined(separator: " "))\"? ", terminator: "", to: &se)
-  fflush(stderr)
   // at end of file there is no newline echoed by the terminal, so supply one
   guard let resp = readLine() else {
     print("", to: &se)
@@ -68,7 +67,7 @@ func queryuser(_ argv: [String]) -> Bool {
  *  with an optional time of day and an optional trailing zone (UTC, GMT or +hhmm),
  *  "now", and "<n> <unit> ago".  Returns -1 if the string can't be parsed.
  */
-func get_date(_ input: String, now: time_t = time(nil)) -> time_t {
+func get_date(_ input: String, now: Int = DateTime().secs) -> Int {
   var str = input.trimmingPrefix(while: { $0 == " " })
   while str.last == " " { str.removeLast() }
   

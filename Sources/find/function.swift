@@ -433,29 +433,11 @@ extension find {
       return true
     }
     if entry.statp.type == .directory {
-      var empty: Bool
-      
-      // FIXME: maybe do it this way?
-      /*      let accpath = String(cString: entry.fts_accpath)
-       FileManager.default.contentsOfDirectory(atPath: accpath)
-       */
-      let dir = opendir(entry.accpath)
-      if dir == nil {
+      // a directory that can't be read is not empty
+      guard let names = try? FilePath(entry.accpath).listDirectory() else {
         return false
       }
-      
-      empty = true
-      while let dp = readdir(dir) {
-        let dn = withUnsafeBytes(of: dp.pointee.d_name) { p in
-          String(cString: p.assumingMemoryBound(to: CChar.self).baseAddress!)
-        }
-        if dn != "." && dn != ".." {
-          empty = false
-          break
-        }
-      }
-      closedir(dir)
-      return empty
+      return names.isEmpty
     }
     return false
   }
@@ -607,7 +589,7 @@ extension find {
       var argmax = Sysconf.scArgMax
       if argmax == -1 {
         warn("sysconf(_SC_ARG_MAX)")
-        argmax = Int(_POSIX_ARG_MAX)
+        argmax = 4096  // _POSIX_ARG_MAX, the POSIX minimum
       }
       argmax -= 1024
       argmax -= argmax/16
@@ -676,14 +658,11 @@ extension find {
       flags_str.removeFirst()
     }
     
-    var k = strdup(flags_str)
-    var fl1 = 0
-    var nfl1 = 0
-    if strtofflags(&k, &fl1, &nfl1) == 1 {
+    guard let (setFlags, clearFlags) = strtofflags(flags_str) else {
       errx(1, "\(option.name): \(flags_str): illegal flags string")
     }
     
-    new.p_un = .fl_flags( UInt32(fl1), UInt32(nfl1) )
+    new.p_un = .fl_flags(setFlags.rawValue, clearFlags.rawValue)
     
     return new
   }
@@ -715,7 +694,6 @@ extension find {
    *  True if the file is of a certain type.
    */
   func f_fstype(_ plan: PLAN, _ entry: inout FTSEntry) -> Bool {
-    var sb = statfs()
     
     if ((plan.flags & F_MTMASK) == F_MTUNKNOWN) {
       return false
@@ -746,8 +724,11 @@ extension find {
         p = nil
       }
       
-      if ((statfs(entry.accpath, &sb)) != 0) {
-        if ((ignore_readdir_race == 0) || errno != ENOENT) {
+      let sb: FileSystemMetadata
+      do {
+        sb = try FileSystemMetadata(for: entry.accpath)
+      } catch {
+        if ((ignore_readdir_race == 0) || error.code != Errno.noSuchFileOrDirectory.rawValue) {
           warn("statfs: \(accpath)")
           exitstatus = 1
         }
@@ -763,11 +744,9 @@ extension find {
        * Further tests may need both of these values, so
        * always copy both of them.
        */
-      fs_flags = sb.f_flags
+      fs_flags = sb.flags.rawValue
       
-      fs_type = withUnsafeBytes(of: sb.f_fstypename) { p in
-        String(cString: p.assumingMemoryBound(to: CChar.self).baseAddress!)
-      }
+      fs_type = sb.fstypename
     }
     switch (plan.flags & F_MTMASK) {
     case F_MTFLAG:
@@ -798,11 +777,11 @@ extension find {
     switch fsname {
     case "local":
       new.flags |= F_MTFLAG
-      new.p_un = .mt_data(Int16(MNT_LOCAL))
+      new.p_un = .mt_data(Int16(FileSystemFlags.LOCAL.rawValue))
       return new
     case "rdonly":
       new.flags |= F_MTFLAG
-      new.p_un = .mt_data(Int16(MNT_RDONLY))
+      new.p_un = .mt_data(Int16(FileSystemFlags.RDONLY.rawValue))
       return new
     default:
       break
@@ -832,27 +811,26 @@ extension find {
   func c_group(_ option: OPTION, _ argvp: inout ArraySlice<String>) -> PLAN {
     var gname: String
     var new: PLAN
-    // var g: group
-    var gid: gid_t
+    var gid: UInt32
     
     gname = nextarg(option: option, argvp: &argvp)
     ftsoptions.remove(.NOSTAT)
 
     new = PLAN(option)
-    let gx = getgrnam(gname)
-    if (gx == nil) {
+    if let g = getGroupEntry(for: gname) {
+      gid = UInt32(g.groupId)
+    } else {
       let cp = gname
       if (gname.hasPrefix("-") || gname.hasPrefix("+") ) {
         gname.removeFirst()
       }
-      gid = gid_t(atoi(gname))
+      // like atoi(3): the leading digits
+      gid = UInt32(gname.prefix { $0.isASCII && $0.isNumber }) ?? 0
       if (gid == 0 && !gname.hasPrefix("0") ) {
         errx(1, "\(option.name): \(gname): no such group")
       }
       var endch : Character?
-      gid = gid_t(find_parsenum(plan: &new, option: option.name, vp: cp, endch: &endch))
-    } else {
-      gid = gx!.pointee.gr_gid
+      gid = UInt32(find_parsenum(plan: &new, option: option.name, vp: cp, endch: &endch))
     }
     
     new.p_un = .g_data(gid)
@@ -914,32 +892,23 @@ extension find {
   func c_samefile(_ option: OPTION, _ argvp: inout ArraySlice<String>) -> PLAN {
     var fn: String
     var new: PLAN
-    var sb = stat()
-    var error: Int
     
     fn = nextarg(option: option, argvp: &argvp)
     ftsoptions.remove(.NOSTAT)
 
     new = PLAN(option)
-#if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
     /*
      * rdar://problem/77588562 - upstream started applying -H/-L/-P to non-path
      * operands, which seems to be incompatible with the specification and
      * causes failures in the conformance test suite.
      */
-    error = Int(stat(fn, &sb))
-#else
-    if ((ftsoptions & FTS_PHYSICAL) != 0) {
-      error = lstat(fn, &sb)
+    let sb: Stat
+    do {
+      sb = try FilePath(fn).stat(followTargetSymlink: true)
+    } catch {
+      errx(1, "\(fn): \(POSIXErrno(error).localizedDescription)")
     }
-    else {
-      error = stat(fn, &sb)
-    }
-#endif
-    if (error != 0) {
-      err(1, fn)
-    }
-    new.p_un = .i_data(sb.st_ino)
+    new.p_un = .i_data(sb.inode.rawValue)
     return new
   }
   
@@ -1075,16 +1044,12 @@ extension find {
   func c_newer(_ option: OPTION, _ argvp: inout ArraySlice<String>) -> PLAN {
     var fn_or_tspec: String
     var new: PLAN
-    var sb = Darwin.stat()
-    var error: Int32
     
     fn_or_tspec = nextarg(option: option, argvp: &argvp)
     ftsoptions.remove(.NOSTAT)
 
     new = PLAN(option)
     /* compare against what */
-    
-    
     
     if ((option.flags & F_TIME2_T) != 0) {
       var td = Darwin.timespec()
@@ -1096,21 +1061,14 @@ extension find {
       td.tv_nsec = 999999999
       new.p_un = .t_data(td)
     } else {
-#if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
       /* rdar://problem/77588562 - see c_samefile() above. */
       // in order to comply with the test suite, this should
       // be lstat not stat
-      error = lstat(fn_or_tspec, &sb)
-#else
-      if ((ftsoptions & Darwin.FTS_PHYSICAL) != 0) {
-        error = lstat(fn_or_tspec, &sb)
-      }
-      else {
-        error = stat(fn_or_tspec, &sb)
-      }
-#endif
-      if (error != 0) {
-        err(1, fn_or_tspec)
+      let sb: Stat
+      do {
+        sb = try FilePath(fn_or_tspec).stat(followTargetSymlink: false)
+      } catch {
+        errx(1, "\(fn_or_tspec): \(POSIXErrno(error).localizedDescription)")
       }
       if ((option.flags & F_TIME2_C) != 0) {
         new.p_un  = .t_data(sb.st_ctim)
@@ -1139,7 +1097,7 @@ extension find {
    *  of the getgrnam() 9.2.1 [POSIX.1] function returns NULL.
    */
   func f_nogroup(plan: PLAN, entry: inout FTSEntry) -> Bool {
-    return Darwin.group_from_gid(entry.statp.groupID.rawValue, 1) == nil
+    return getGroupEntry(of: Int(entry.statp.groupID.rawValue)) == nil
   }
   
   func c_nogroup(_ option: OPTION, _ argvp: inout ArraySlice<String>) -> PLAN {
@@ -1154,7 +1112,7 @@ extension find {
    *  of the getpwuid() 9.2.2 [POSIX.1] function returns NULL.
    */
   func f_nouser(plan: PLAN, entry: inout FTSEntry) -> Bool {
-    return user_from_uid(entry.statp.userID.rawValue, 1) == nil
+    return getPasswd(of: Int(entry.statp.userID.rawValue)) == nil
   }
   
   func c_nouser(_ option: OPTION, _ argvp: inout ArraySlice<String>) -> PLAN {
@@ -1406,7 +1364,7 @@ extension find {
   func c_type(_ option: OPTION, _ argvp: inout ArraySlice<String>) -> PLAN {
     var typestring: String
     var new: PLAN
-    var mask = Darwin.mode_t()
+    let mask: UInt16  // mode_t
     
     typestring = nextarg(option: option, argvp: &argvp)
     if typestring != "d" {
@@ -1415,19 +1373,19 @@ extension find {
     
     switch typestring.first.map({ String($0) }) ?? "" {
     case "b":
-        mask = Darwin.S_IFBLK
+        mask = FileType.blockSpecial.rawValue
     case "c":
-        mask = Darwin.S_IFCHR
+        mask = FileType.characterSpecial.rawValue
     case "d":
-        mask = Darwin.S_IFDIR
+        mask = FileType.directory.rawValue
     case "f":
-        mask = Darwin.S_IFREG
+        mask = FileType.regular.rawValue
     case "l":
-        mask = Darwin.S_IFLNK
+        mask = FileType.symbolicLink.rawValue
     case "p":
-        mask = Darwin.S_IFIFO
+        mask = FileType.fifo.rawValue
     case "s":
-        mask = Darwin.S_IFSOCK
+        mask = FileType.socket.rawValue
     default:
       errx(1, "\(option.name): \(typestring): unknown type")
     }
@@ -1448,25 +1406,26 @@ extension find {
   func c_user(_ option: OPTION, _ argvp: inout ArraySlice<String>) -> PLAN {
     var username: String
     var new: PLAN
-    var uid: id_t
+    var uid: UInt32
     
     username = nextarg(option: option, argvp: &argvp)
     ftsoptions.remove(.NOSTAT)
 
     new = PLAN(option)
     if let p = getPasswd(for: username) {
-      uid = id_t(p.userId)
+      uid = UInt32(p.userId)
     } else {
       let cp = username
       if username.hasPrefix("-") || username.hasPrefix("+") {
         username.removeFirst()
       }
-      uid = uid_t(atoi(username))
+      // like atoi(3): the leading digits
+      uid = UInt32(username.prefix { $0.isASCII && $0.isNumber }) ?? 0
       if uid == 0 && !username.hasPrefix("0") {
         errx(1, "\(option.name): \(username): no such user")
       }
       var endch: Character?
-      uid = uid_t(find_parsenum(plan: &new, option: option.name, vp: cp, endch: &endch))
+      uid = UInt32(find_parsenum(plan: &new, option: option.name, vp: cp, endch: &endch))
     }
     
     new.p_un = .u_data(uid)

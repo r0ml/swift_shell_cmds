@@ -50,15 +50,11 @@ extension find {
     
     var line = pad(String(sb.inode.rawValue), 6) + " " + pad(String(sb.blocksAllocated), 8) + " "
 
-    let modep = withUnsafeTemporaryAllocation(byteCount: 15, alignment: 1) {p in
-      let pp = p.assumingMemoryBound(to: CChar.self).baseAddress!
-      strmode( Int32(sb.type.rawValue | sb.permissions.rawValue), pp)
-      return String(cString: pp)
-    }
+    let modep = strmode(sb.type, sb.permissions)
     
     // the user and group names are padded on the right to a fixed width
-    let owner = user_from_uid(sb.userID.rawValue, 0).map { String(cString: $0) } ?? String(sb.userID.rawValue)
-    let group = group_from_gid(sb.groupID.rawValue, 0).map { String(cString: $0) } ?? String(sb.groupID.rawValue)
+    let owner = getPasswd(of: Int(sb.userID.rawValue))?.name ?? String(sb.userID.rawValue)
+    let group = getGroupEntry(of: Int(sb.groupID.rawValue))?.name ?? String(sb.groupID.rawValue)
     line += modep + " " + pad(String(sb.linkCount), 3) + " " + pad(owner, 16, left: true) + " " + pad(group, 16, left: true) + " "
     
     if sb.type == .characterSpecial || sb.type == .blockSpecial {
@@ -83,7 +79,7 @@ extension find {
     let d_first = 0
     
     if lnow == 0 {
-      lnow = time(nil)
+      lnow = DateTime().secs
     }
     
     let SIXMONTHS = ((365 / 2) * 86400)

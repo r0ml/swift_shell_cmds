@@ -487,6 +487,36 @@ import Darwin
                   args: ".", "-type", "l", "-name", "link", "-ls", env: ["TZ": "UTC"], cd: root)
   }
 
+  /// `-flags` takes a list of flag names separated by commas (or spaces), as strtofflags(3) does.
+  @Test func flagsList() async throws {
+    let root = try makeFixture()
+    defer { rm(root) }
+    // f1.txt has two flags, f2.txt has one; nothing else has any
+    chflags(root.appending("a/f1.txt").string, UInt32(UF_NODUMP | UF_HIDDEN))
+    chflags(root.appending("a/b/f2.txt").string, UInt32(UF_NODUMP))
+
+    // exactly these flags
+    try await run(output: "./a/f1.txt\n", args: ["-s", ".", "-flags", "nodump,hidden"], cd: root)
+    try await run(output: "./a/b/f2.txt\n", args: ["-s", ".", "-flags", "nodump"], cd: root)
+    // at least these flags
+    try await run(output: "./a/f1.txt\n", args: ["-s", ".", "-flags", "-nodump,hidden"], cd: root)
+    try await run(output: "./a/b/f2.txt\n./a/f1.txt\n", args: ["-s", ".", "-flags", "-nodump"], cd: root)
+    // any of these flags
+    try await run(output: "./a/b/f2.txt\n./a/f1.txt\n", args: ["-s", ".", "-flags", "+nodump,hidden"], cd: root)
+    try await run(output: "./a/f1.txt\n", args: ["-s", ".", "-flags", "+hidden"], cd: root)
+    // the names can also be separated by spaces, and empty entries are ignored
+    try await run(output: "./a/f1.txt\n", args: ["-s", ".", "-flags", "nodump hidden"], cd: root)
+    try await run(output: "./a/f1.txt\n", args: ["-s", ".", "-flags", "nodump,,hidden,"], cd: root)
+  }
+
+  @Test func flagsListWithUnknownName() async throws {
+    let root = try makeFixture()
+    defer { rm(root) }
+    try await run(status: 1, args: ["-s", ".", "-flags", "nodump,nosuchflag"], cd: root)
+    try await run(status: 1, args: ["-s", ".", "-flags", "nosuchflag,nodump"], cd: root)
+    try await run(status: 1, args: ["-s", ".", "-flags", "-nodump,nosuchflag"], cd: root)
+  }
+
   @Test func print0() async throws {
     let root = try makeFixture()
     defer { rm(root) }

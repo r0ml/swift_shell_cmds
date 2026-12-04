@@ -255,17 +255,21 @@ extension find {
   func find_execute(plan: [PLAN], paths: [String]) -> Int32 {
     var myPaths: [String] = []
     var nonSearchableDirFound : Int32 = 0
-    var statInfo = Darwin.stat()
-    
+
     myPaths = add_path(array: nil, newPath: nil)
     for path in paths {
-      let stat_ret = stat(path, &statInfo)
-      let stat_errno = errno
-      if unix2003_compat && getuid() != 0 && stat_ret == 0 && ((statInfo.st_mode & S_IFMT) == S_IFDIR) {
-        if access(path, X_OK) == 0 {
+      var statInfo: Stat? = nil
+      var stat_errno: Int32 = 0
+      do {
+        statInfo = try FilePath(path).stat(followTargetSymlink: true)
+      } catch {
+        stat_errno = error.rawValue
+      }
+      if unix2003_compat && userId != 0 && statInfo?.type == .directory {
+        if FilePath(path).isExecutable {
           myPaths = add_path(array: myPaths, newPath: path)
         } else {
-          if stat_errno != ENAMETOOLONG {
+          if stat_errno != Errno.fileNameTooLong.rawValue {
             warnx("\(path): Permission denied")
             nonSearchableDirFound = 1
           }
@@ -299,7 +303,7 @@ extension find {
           continue
         }
         case .DNR, .NS:
-          if (ignore_readdir_race != 0) && entryz.errno.code == Darwin.ENOENT && entryz.level > 0 {
+          if (ignore_readdir_race != 0) && entryz.errno.code == Errno.noSuchFileOrDirectory.rawValue && entryz.level > 0 {
           continue
         }
         fallthrough
