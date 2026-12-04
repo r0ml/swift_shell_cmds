@@ -36,7 +36,6 @@
 import CMigration
 
 import locale_h
-import time_h
 
 import Darwin
 
@@ -92,7 +91,6 @@ import Darwin
 
   let rfc2822_format = "%a, %d %b %Y %T %z"
 
-  let TM_YEAR_BASE : Int32 = 1900
   var unix2003_std = false
   var buf = [CChar](repeating: 0, count: 1024)
 
@@ -157,12 +155,7 @@ import Darwin
           opts.rflag = true
           // like strtoq(3) with base 0: decimal, octal or hex, optional sign and leading space;
           // out of range values saturate.  Anything that isn't entirely a number is a file name.
-          let parsed: Int? = optarg.withCString { p in
-            var end: UnsafeMutablePointer<CChar>? = nil
-            let r = strtoll(p, &end, 0)
-            return (end?.pointee ?? 1) == 0 ? Int(r) : nil
-          }
-          if let parsed {
+          if let parsed = cInteger(optarg) {
             opts.tval = DateTime(parsed)
           } else {
             if let sb = try? FilePath(optarg).stat(followTargetSymlink: true) {
@@ -172,7 +165,7 @@ import Darwin
             }
           }
         case "u":
-          try? Environment.setenv("TZ", "UTC0")
+          try? POSIXtime.setTimeZone("UTC0")
         case "z":
           opts.zone = optarg
         case "v":
@@ -219,12 +212,10 @@ import Darwin
 
     // -z: just before printing, move to the output time zone (adjustments are made in that zone)
     if let zone = options.zone {
-      try? Environment.setenv("TZ", zone)
-      tzset()
+      try? POSIXtime.setTimeZone(zone)
     }
 
-    var secs = options.tval.secs
-    guard var lt = time_h.localtime(&secs)?.pointee else {
+    guard var lt = POSIXtime(local: options.tval) else {
       throw CmdErr(1, "invalid time")
     }
     if let badv = vary_apply(options.v, &lt) {
@@ -232,31 +223,19 @@ import Darwin
     }
 
     if options.Iflag {
-      printisodate(&lt, options.iso8601_subset)
+      printisodate(lt, options.iso8601_subset)
     }
 
     if options.format == rfc2822_format {
       locale_h.setlocale(locale_h.LC_TIME, "C")
     }
 
-    printdate(formatTime(options.format, &lt))
+    printdate(formatTime(options.format, lt))
   }
 
   /// strftime(3), with the additions of %N (nanoseconds) and no limit on the length of the result.
-  func formatTime(_ format: String, _ lt: UnsafePointer<tm>) -> String {
-    let expanded = expandNanoseconds(format, options.tval.nanosecs)
-    var size = max(1024, expanded.utf8.count * 8)
-    while true {
-      var out = [CChar](repeating: 0, count: size)
-      let n = strftime(&out, size, expanded, lt)
-      if n > 0 || expanded.isEmpty {
-        return String(platformString: out)
-      }
-      // either the result is empty or the buffer was too small; a result of 0 bytes is only
-      // legitimate for formats that expand to nothing, so stop growing at a sane size
-      if size > 1 << 20 { return "" }
-      size *= 4
-    }
+  func formatTime(_ format: String, _ lt: POSIXtime) -> String {
+    lt.formatted(expandNanoseconds(format, options.tval.nanosecs))
   }
 
   /// Replaces the first `%N` in `format` with the nine digit nanosecond count (as the system date does,
@@ -292,31 +271,18 @@ import Darwin
     exit(EXIT_SUCCESS)
   }
 
-  func printisodate(_ lt: UnsafeMutablePointer<tm>, _ iso8601_subset: [iso8601_fmt]) {
+  func printisodate(_ lt: POSIXtime, _ iso8601_subset: [iso8601_fmt]) {
     var fmtbuf : String = ""
-    let bs = 128
 
-    //    fmtbuf[0] = 0
     for it in iso8601_subset {
       fmtbuf +=  it.format_string
     }
 
-    fmtbuf = expandNanoseconds(fmtbuf, options.tval.nanosecs)
-    var buf = withUnsafeTemporaryAllocation(of: CChar.self, capacity: bs) {
-      let n = strftime($0.baseAddress, bs, fmtbuf, lt)
-      return String($0[0..<n].map { Character(UnicodeScalar(UInt8($0)))})
-    }
+    var buf = lt.formatted(expandNanoseconds(fmtbuf, options.tval.nanosecs))
 
     if iso8601_subset.count > 1 {
-      let tzx = withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 8) {
-        let n = strftime($0.baseAddress, $0.count, "%z", lt)
-        return String( $0[0..<n].map { Character(UnicodeScalar(UInt8($0)))} )
-      }
+      let tzx = lt.formatted("%z")
       let tz = tzx.prefix(3)+":"+tzx.dropFirst(3)
-
-      //        memmove(&tzbuf + 4, &tzbuf + 3, 3)
-      //        tzbuf[3] = 58 // ASCII value for ':'
-      //  strlcat(&buf, tzbuf, MemoryLayout.size(ofValue: buf))
       buf += tz
     }
 
@@ -329,30 +295,21 @@ import Darwin
   func setthetime(_ fmt: String?, _ p: String, _ jflag: Bool, _ tval: DateTime) throws(CmdErr) -> DateTime {
     var utx = Darwin.utmpx()
 
-    var secs = tval.secs
-    guard let lt = time_h.localtime(&secs) else {
+    guard var lt = POSIXtime(local: tval) else {
       throw CmdErr(1, "invalid time")
     }
 
-    lt.pointee.tm_isdst = -1
+    lt.isDST = nil
 
     if let fmt {
       var se = FileDescriptor.standardError
-      // the unparsed remainder points into the temporary C string, so it must be read inside the closure
-      var leftover: String? = nil
-      let parsedOK: Bool = p.withCString { pp in
-        fmt.withCString { ff in
-          guard let t = time_h.strptime(pp, ff, lt) else { return false }
-          if t.pointee != 0 { leftover = String(cString: t) }
-          return true
-        }
-      }
-      if !parsedOK {
+      guard let parsed = POSIXtime.parse(p, format: fmt, base: lt) else {
         print("Failed conversion of `\(p)' using format `\(fmt)'",  to: &se)
         throw badformat
       }
-      if let leftover {
-        print("Warning: Ignoring \(leftover.utf8.count) extraneous characters in date string (\(leftover))", to: &se)
+      lt = parsed.time
+      if !parsed.remainder.isEmpty {
+        print("Warning: Ignoring \(parsed.remainder.utf8.count) extraneous characters in date string (\(parsed.remainder))", to: &se)
       }
     } else {
       func isDigits(_ s: Substring) -> Bool {
@@ -364,27 +321,27 @@ import Darwin
       if let dot = p.firstIndex(of: ".") {
         body = p[..<dot]
         let ss = p[p.index(after: dot)...]
-        guard ss.utf8.count == 2, isDigits(ss), let n = Int32(ss), n <= 61 else {
+        guard ss.utf8.count == 2, isDigits(ss), let n = Int(ss), n <= 61 else {
           throw badformat
         }
-        lt.pointee.tm_sec = n
+        lt.second = n
       } else {
-        lt.pointee.tm_sec = 0
+        lt.second = 0
       }
       guard isDigits(body) else {
         throw badformat
       }
 
-      let d = body.utf8.map { Int32($0) - 48 }
+      let d = body.utf8.map { Int($0) - 48 }
       var i = 0
       // reads the next two digits, advancing the cursor
-      func next2() -> Int32 {
+      func next2() -> Int {
         let v = d[i] * 10 + d[i + 1]
         i += 2
         return v
       }
       // reads two digits at an absolute offset, without advancing
-      func at2(_ n: Int) -> Int32 {
+      func at2(_ n: Int) -> Int {
         d[n] * 10 + d[n + 1]
       }
 
@@ -393,42 +350,41 @@ import Darwin
       switch length {
         case 12, 10, 8, 6, 4, 2:
           if length == 12 {
-            lt.pointee.tm_year = at2(length - 4) * 100 - TM_YEAR_BASE
+            lt.year = at2(length - 4) * 100
             century = true
           }
           if length >= 10 {
             if century {
-              lt.pointee.tm_year += at2(length - 2)
+              lt.year += at2(length - 2)
             } else {
-              lt.pointee.tm_year = at2(length - 2)
-              if lt.pointee.tm_year < 69 {
-                lt.pointee.tm_year += 2000 - TM_YEAR_BASE
+              lt.year = at2(length - 2)
+              if lt.year < 69 {
+                lt.year += 2000
               } else {
-                lt.pointee.tm_year += 1900 - TM_YEAR_BASE
+                lt.year += 1900
               }
             }
           }
           if length >= 8 {
-            lt.pointee.tm_mon = next2()
-            if lt.pointee.tm_mon > 12 {
+            lt.month = next2()
+            if lt.month > 12 {
               throw badformat
             }
-            lt.pointee.tm_mon -= 1
           }
           if length >= 6 {
-            lt.pointee.tm_mday = next2()
-            if lt.pointee.tm_mday > 31 {
+            lt.day = next2()
+            if lt.day > 31 {
               throw badformat
             }
           }
           if length >= 4 {
-            lt.pointee.tm_hour = next2()
-            if lt.pointee.tm_hour > 23 {
+            lt.hour = next2()
+            if lt.hour > 23 {
               throw badformat
             }
           }
-          lt.pointee.tm_min = next2()
-          if lt.pointee.tm_min > 59 {
+          lt.minute = next2()
+          if lt.minute > 59 {
             throw badformat
           }
         default:
@@ -436,11 +392,10 @@ import Darwin
       }
     }
 
-    let t = mktime(lt)
-    if t == -1 {
+    // like the original, an instant of exactly -1 is treated as a failure too
+    guard let newTime = lt.normalizeLocal(), newTime.secs != -1 else {
       throw CmdErr(1, "nonexistent time")
     }
-    let newTime = DateTime(t)
 
     if !jflag {
       utx.ut_type = Int16(OLD_TIME)
@@ -461,6 +416,51 @@ import Darwin
       ll.withCString {  withVaList([$0]) { Darwin.vsyslog(LOG_NOTICE, "date set by %s", $0 )  } }
     }
     return newTime
+  }
+
+  /// Like strtoll(3) with base 0 -- decimal, octal (leading 0) or hex (leading 0x), after optional white space and
+  /// a sign -- but only if that accounts for the whole string (an empty string counts, as 0).  Values out of
+  /// range saturate.
+  func cInteger(_ text: String) -> Int? {
+    let b = Array(text.utf8)
+    if b.isEmpty { return 0 }
+    var i = 0
+    while i < b.count, [0x20, 0x09, 0x0A, 0x0B, 0x0C, 0x0D].contains(b[i]) { i += 1 }
+    var negative = false
+    if i < b.count, b[i] == UInt8(ascii: "+") || b[i] == UInt8(ascii: "-") {
+      negative = b[i] == UInt8(ascii: "-")
+      i += 1
+    }
+    func digit(_ c: UInt8) -> Int? {
+      switch c {
+        case 0x30...0x39: return Int(c) - 0x30
+        case 0x61...0x66: return Int(c) - 0x61 + 10
+        case 0x41...0x46: return Int(c) - 0x41 + 10
+        default: return nil
+      }
+    }
+    var radix = 10
+    if i < b.count, b[i] == UInt8(ascii: "0") {
+      if i + 2 < b.count, b[i + 1] | 0x20 == UInt8(ascii: "x"), let _ = digit(b[i + 2]) {
+        radix = 16
+        i += 2
+      } else {
+        radix = 8
+      }
+    }
+    let start = i
+    var magnitude = 0
+    var overflow = false
+    while i < b.count, let d = digit(b[i]), d < radix {
+      let (m, o1) = magnitude.multipliedReportingOverflow(by: radix)
+      let (a, o2) = m.addingReportingOverflow(d)
+      if o1 || o2 { overflow = true } else { magnitude = a }
+      i += 1
+    }
+    // no digits: nothing was converted, so the end is at the start of the string
+    guard i > start, i == b.count else { return nil }
+    if overflow { return negative ? Int.min : Int.max }
+    return negative ? -magnitude : magnitude
   }
 
   var badformat = CmdErr(1, "illegal time format")

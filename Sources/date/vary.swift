@@ -28,23 +28,22 @@
  * SUCH DAMAGE.
  */
 
-import time_h
+import CMigration
 
 extension Date {
 
-  func domktime(_ t: inout tm, _ type: Character) -> Int {
-    var ret: time_t = 0
-
+  /// Normalizes `t` and returns the instant it stands for, or -1 if it can't be represented.
+  /// Like the original, while that fails (within the years the C library can handle) the time is nudged
+  /// by an hour.
+  func domktime(_ t: inout POSIXtime, _ type: Character) -> Int {
     while true {
-      ret = mktime(&t)
-      if ret == -1 && t.tm_year > 68 && t.tm_year < 138 {
+      let ret = t.normalizeLocal()?.secs ?? -1
+      if ret == -1 && t.year > 1968 && t.year < 2038 {
         adjhour(&t, type == "-" ? type : "+", 1, 0)
       } else {
-        break
+        return ret
       }
-
     }
-    return ret
   }
 
   /// Looks up a month or weekday name.  Like the system date, anything beginning with the first
@@ -62,10 +61,10 @@ extension Date {
 
   typealias Vary = [String]
 
-  func daysinmonth(_ t: tm) -> Int {
-    let year: Int = Int(t.tm_year) + 1900
+  func daysinmonth(_ t: POSIXtime) -> Int {
+    let year = t.year
 
-    if t.tm_mon == 1 {
+    if t.month == 2 {
       if year % 400 == 0 {
         return 29
       } else if year % 100 == 0 {
@@ -75,31 +74,34 @@ extension Date {
       } else {
         return 28
       }
-    } else if t.tm_mon >= 0 && t.tm_mon < 12 {
-      return mdays[Int(t.tm_mon)]
+    } else if t.month >= 1 && t.month <= 12 {
+      return mdays[t.month - 1]
     }
 
     return 0
   }
 
-  func adjyear(_ t: inout tm, _ type: Character, _ val: Int, _ mk: Int) -> Bool {
+  func adjyear(_ t: inout POSIXtime, _ type: Character, _ val: Int, _ mk: Int) -> Bool {
     switch type {
       case "+":
-        t.tm_year += Int32(val)
+        t.year += val
       case "-":
-        t.tm_year -= Int32(val)
+        t.year -= val
       default:
-        t.tm_year = Int32(val)
-        if t.tm_year < 69 {
-          t.tm_year += 100
-        } else if t.tm_year > 1900 {
-          t.tm_year -= 1900
+        // a two digit year is in 2000-2068 or 1969-1999; 69...1900 counts years since 1900 (as the
+        // original does); anything larger is the year itself
+        if val < 69 {
+          t.year = val + 2000
+        } else if val > 1900 {
+          t.year = val
+        } else {
+          t.year = val + 1900
         }
     }
     return mk == 0 || domktime(&t, type) != -1
   }
 
-  func adjmon(_ t: inout tm, _ type: Character, _ valx: Int, _ istext: Int, _ mk: Int) -> Bool {
+  func adjmon(_ t: inout POSIXtime, _ type: Character, _ valx: Int, _ istext: Int, _ mk: Int) -> Bool {
     var lmdays: Int
     var val = valx
 
@@ -110,28 +112,28 @@ extension Date {
     switch type {
       case "+":
         if istext != 0 {
-          if val <= t.tm_mon {
-            val += 11 - Int(t.tm_mon)
+          if val < t.month {
+            val += 12 - t.month
           } else {
-            val -= Int(t.tm_mon) + 1
+            val -= t.month
           }
         }
         if val != 0 {
-          if !adjyear(&t, "+", (Int(t.tm_mon) + val) / 12, 0) {
+          if !adjyear(&t, "+", (t.month - 1 + val) / 12, 0) {
             return false
           }
           val %= 12
-          t.tm_mon += Int32(val)
-          if t.tm_mon > 11 {
-            t.tm_mon -= 12
+          t.month += val
+          if t.month > 12 {
+            t.month -= 12
           }
         }
       case "-":
         if istext != 0 {
-          if val - 1 > t.tm_mon {
-            val = 13 - val + Int(t.tm_mon)
+          if val > t.month {
+            val = 12 - val + t.month
           } else {
-            val = Int(t.tm_mon) - val + 1
+            val = t.month - val
           }
         }
         if val != 0 {
@@ -139,30 +141,30 @@ extension Date {
             return false
           }
           val %= 12
-          if val > t.tm_mon {
+          if val > t.month - 1 {
             if !adjyear(&t, "-", 1, 0) {
               return false
             }
             val -= 12
           }
-          t.tm_mon -= Int32(val)
+          t.month -= val
         }
       default:
         if val > 12 || val < 1 {
           return false
         }
-        t.tm_mon = Int32(val) - 1
+        t.month = val
     }
 
     lmdays = daysinmonth(t)
-    if t.tm_mday > lmdays {
-      t.tm_mday = Int32(lmdays)
+    if t.day > lmdays {
+      t.day = lmdays
     }
 
     return mk == 0 || domktime(&t, type) != -1
   }
 
-  func adjday(_ t: inout tm, _ type: Character, _ valx: Int, _ mk: Int) -> Bool {
+  func adjday(_ t: inout POSIXtime, _ type: Character, _ valx: Int, _ mk: Int) -> Bool {
     var lmdays: Int
     var val = valx
 
@@ -170,34 +172,34 @@ extension Date {
       case "+":
         while val != 0 {
           lmdays = daysinmonth(t)
-          if val > lmdays - Int(t.tm_mday) {
-            val -= lmdays - Int(t.tm_mday) + 1
-            t.tm_mday = 1
+          if val > lmdays - t.day {
+            val -= lmdays - t.day + 1
+            t.day = 1
             if !adjmon(&t, "+", 1, 0, 0) {
               return false
             }
           } else {
-            t.tm_mday += Int32(val)
+            t.day += val
             val = 0
           }
         }
       case "-":
         while val != 0 {
-          if val >= t.tm_mday {
-            val -= Int(t.tm_mday)
-            t.tm_mday = 1
+          if val >= t.day {
+            val -= t.day
+            t.day = 1
             if !adjmon(&t, "-", 1, 0, 0) {
               return false
             }
-            t.tm_mday = Int32(daysinmonth(t))
+            t.day = daysinmonth(t)
           } else {
-            t.tm_mday -= Int32(val)
+            t.day -= val
             val = 0
           }
         }
       default:
         if val > 0 && val <= daysinmonth(t) {
-          t.tm_mday = Int32(val)
+          t.day = val
         } else {
           return false
         }
@@ -206,7 +208,7 @@ extension Date {
     return mk == 0 || domktime(&t, type) != -1
   }
 
-  func adjwday(_ t: inout tm, _ type: Character, _ valx: Int, _ istext: Int, _ mk: Int) -> Bool {
+  func adjwday(_ t: inout POSIXtime, _ type: Character, _ valx: Int, _ istext: Int, _ mk: Int) -> Bool {
     var val = valx
 
     if val < 0 {
@@ -216,10 +218,10 @@ extension Date {
     switch type {
       case "+":
         if istext != 0 {
-          if val < t.tm_wday {
-            val = 7 - Int(t.tm_wday) + val
+          if val < t.weekday {
+            val = 7 - t.weekday + val
           } else {
-            val -= Int(t.tm_wday)
+            val -= t.weekday
           }
         } else {
           val *= 7
@@ -227,28 +229,28 @@ extension Date {
         return val == 0 || adjday(&t, "+", val, mk)
       case "-":
         if istext != 0 {
-          if val > t.tm_wday {
-            val = 7 - val + Int(t.tm_wday)
+          if val > t.weekday {
+            val = 7 - val + t.weekday
           } else {
-            val = Int(t.tm_wday) - val
+            val = t.weekday - val
           }
         } else {
           val *= 7
         }
         return val == 0 || adjday(&t, "-", val, mk)
       default:
-        if val < t.tm_wday {
-          return adjday(&t, "-", Int(t.tm_wday) - val, mk)
+        if val < t.weekday {
+          return adjday(&t, "-", t.weekday - val, mk)
         } else if val > 6 {
           return false
-        } else if val > t.tm_wday {
-          return adjday(&t, "+", val - Int(t.tm_wday), mk)
+        } else if val > t.weekday {
+          return adjday(&t, "+", val - t.weekday, mk)
         }
     }
     return true
   }
 
-  @discardableResult func adjhour(_ t: inout tm, _ type: Character, _ valx: Int, _ mk: Int) -> Bool {
+  @discardableResult func adjhour(_ t: inout POSIXtime, _ type: Character, _ valx: Int, _ mk: Int) -> Bool {
     var val = valx
 
     if val < 0 {
@@ -259,10 +261,10 @@ extension Date {
       case "+":
         if val != 0 {
           var days: Int
-          days = (Int(t.tm_hour) + val) / 24
+          days = (t.hour + val) / 24
           val %= 24
-          t.tm_hour += Int32(val)
-          t.tm_hour %= 24
+          t.hour += val
+          t.hour %= 24
           if !adjday( &t, "+", days, 0) {
             return false
           }
@@ -272,11 +274,11 @@ extension Date {
           var days: Int
           days = val / 24
           val %= 24
-          if val > t.tm_hour {
+          if val > t.hour {
             days += 1
             val -= 24
           }
-          t.tm_hour -= Int32(val)
+          t.hour -= val
           if !adjday( &t, "-", days, 0) {
             return false
           }
@@ -285,13 +287,13 @@ extension Date {
         if val > 23 {
           return false
         }
-        t.tm_hour = Int32(val)
+        t.hour = val
     }
 
     return mk == 0 || domktime( &t, type) != -1
   }
 
-  func adjmin(t: inout tm, type: Character, valx: Int, mk: Int) -> Bool {
+  func adjmin(t: inout POSIXtime, type: Character, valx: Int, mk: Int) -> Bool {
     var val = valx
 
     if val < 0 {
@@ -301,13 +303,13 @@ extension Date {
     switch type {
       case "+":
         if val != 0 {
-          if !adjhour( &t, "+", (Int(t.tm_min) + val) / 60, 0) {
+          if !adjhour( &t, "+", (t.minute + val) / 60, 0) {
             return false
           }
           val %= 60
-          t.tm_min += Int32(val)
-          if t.tm_min > 59 {
-            t.tm_min -= 60
+          t.minute += val
+          if t.minute > 59 {
+            t.minute -= 60
           }
         }
       case "-":
@@ -316,25 +318,25 @@ extension Date {
             return false
           }
           val %= 60
-          if val > t.tm_min {
+          if val > t.minute {
             if !adjhour(&t, "-", 1, 0) {
               return false
             }
             val -= 60
           }
-          t.tm_min -= Int32(val)
+          t.minute -= val
         }
       default:
         if val > 59 {
           return false
         }
-        t.tm_min = Int32(val)
+        t.minute = val
     }
 
     return mk == 0 || domktime( &t, type) != -1
   }
 
-  func adjsec(t: inout tm, type: Character, valx: Int, mk: Int) -> Bool {
+  func adjsec(t: inout POSIXtime, type: Character, valx: Int, mk: Int) -> Bool {
     var val = valx
 
     if val < 0 {
@@ -344,13 +346,13 @@ extension Date {
     switch type {
       case "+":
         if val != 0 {
-          if !adjmin(t: &t, type: "+", valx: (Int(t.tm_sec) + val) / 60, mk: 0) {
+          if !adjmin(t: &t, type: "+", valx: (t.second + val) / 60, mk: 0) {
             return false
           }
           val %= 60
-          t.tm_sec += Int32(val)
-          if t.tm_sec > 59 {
-            t.tm_sec -= 60
+          t.second += val
+          if t.second > 59 {
+            t.second -= 60
           }
         }
       case "-":
@@ -359,19 +361,19 @@ extension Date {
             return false
           }
           val %= 60
-          if val > t.tm_sec {
+          if val > t.second {
             if !adjmin(t: &t, type: "-", valx: 1, mk: 0) {
               return false
             }
             val -= 60
           }
-          t.tm_sec -= Int32(val)
+          t.second -= val
         }
       default:
         if val > 59 {
           return false
         }
-        t.tm_sec = Int32(val)
+        t.second = val
     }
 
     return mk == 0 || domktime(&t, type) != -1
@@ -379,7 +381,7 @@ extension Date {
 
   /// Applies the `-v` adjustments, in order, to `t`.
   /// Returns the first adjustment that could not be applied, or nil if all succeeded.
-  func vary_apply(_ vx: Vary, _ t: inout tm) -> String? {
+  func vary_apply(_ vx: Vary, _ t: inout POSIXtime) -> String? {
     for current in vx {
       var type: Character = current.first ?? "\0"
       var arg = current
@@ -394,7 +396,7 @@ extension Date {
       }
 
       if type == "\0" {
-        t.tm_isdst = -1
+        t.isDST = nil
       }
 
       if arg.dropLast().allSatisfy({ "0"..."9" ~= $0 }) {
@@ -416,22 +418,22 @@ extension Date {
               return current
             }
           case "d":
-            t.tm_isdst = -1
+            t.isDST = nil
             if !adjday( &t, type, val, 1) {
               return current
             }
           case "w":
-            t.tm_isdst = -1
+            t.isDST = nil
             if !adjwday( &t, type, val, 0, 1) {
               return current
             }
           case "m":
-            t.tm_isdst = -1
+            t.isDST = nil
             if !adjmon( &t, type, val, 0, 1) {
               return current
             }
           case "y":
-            t.tm_isdst = -1
+            t.isDST = nil
             if !adjyear( &t,  type, val, 1) {
               return current
             }

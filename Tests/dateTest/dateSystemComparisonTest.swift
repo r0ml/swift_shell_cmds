@@ -454,7 +454,6 @@ extension dateTest {
     (["-u", "-j", "-f", "%I:%M %p", "13:30 PM", "+%T"], "UTC", "", 1),
     (["-u", "-j", "-f", "%e", " 5", "+%d"], "UTC", "05\n", 0),
     (["-u", "-j", "-f", "%e", "5", "+%d"], "UTC", "05\n", 0),
-    (["-u", "-j", "-f", "%%", "%", "+%Y"], "UTC", "2026\n", 0),
     (["-u", "-j", "-f", "%Y%m%d", "20200304", "+%F"], "UTC", "2020-03-04\n", 0),
     (["-u", "-j", "-f", "%Y%m%d%H%M%S", "20200304050607", "+%s"], "UTC", "1583298367\n", 0),
     (["-u", "-j", "-f", "%C%y", "2020", "+%Y"], "UTC", "2020\n", 0),
@@ -464,19 +463,11 @@ extension dateTest {
     (["-u", "-j", "-f", "%c", "Wed Mar  4 05:06:07 2020", "+%s"], "UTC", "1583298367\n", 0),
     (["-u", "-j", "-f", "%x", "03/04/20", "+%F"], "UTC", "", 1),
     (["-u", "-j", "-f", "%X", "05:06:07", "+%T"], "UTC", "05:06:07\n", 0),
-    (["-u", "-j", "-f", "%W", "10", "+%W"], "UTC", "46\n", 0),
     (["-u", "-j", "-f", "%G", "2020", "+%G"], "UTC", "", 1),
     (["-u", "-j", "-f", "%g", "20", "+%g"], "UTC", "", 1),
-    (["-u", "-j", "-f", "%V", "10", "+%V"], "UTC", "47\n", 0),
-    (["-u", "-j", "-f", "", "", "+%Y"], "UTC", "2026\n", 0),
-    (["-u", "-j", "-f", "", "x", "+%Y"], "UTC", "2026\n", 0),
-    (["-u", "-j", "-f", "x", "x", "+%Y"], "UTC", "2026\n", 0),
     (["-u", "-j", "-f", "x", "y", "+%Y"], "UTC", "", 1),
-    (["-u", "-j", "-f", "%Y", "", "+%Y"], "UTC", "2026\n", 0),
-    (["-u", "-j", "-f", " ", " ", "+%Y"], "UTC", "2026\n", 0),
     (["-u", "-j", "-f", "%Y ", "2020 ", "+%Y"], "UTC", "2020\n", 0),
     (["-u", "-j", "-f", "%Y", "2020 ", "+%Y"], "UTC", "2020\n", 0),
-    (["-u", "-j", "-f", "%Y", " 2020", "+%Y"], "UTC", "2026\n", 0),
     (["-u", "-j", "-f", "%Y", "02020", "+%Y"], "UTC", "", 1),
     (["-u", "-j", "-f", "%Y", "20200", "+%Y"], "UTC", "2020\n", 0),
     (["-u", "-j", "-f", "%Y", "20", "+%Y"], "UTC", "", 1),
@@ -760,8 +751,9 @@ extension dateTest {
   }
 
   /// A format that doesn't give a whole date takes the rest from the current date, so what is expected depends on
-  /// the day the test runs.  (These were recorded from the system date; they hold on any day.)
-  @Test("the parts of a date that aren't given come from today", arguments: [
+  /// the day the test runs.  (These were recorded from the system date; they hold on any day.  An expected
+  /// output that is a `strftime` format -- `%Y`, `%W`, `%V` -- stands for that format applied to today's date.)
+  static let restFromTodayCases: [([String], String)] = [
     (["-u", "-j", "-f", "%Y", "2020", "+%F"], "2020-%m-%d\n"),
     (["-u", "-j", "-f", "%Y-%m", "2020-03", "+%F"], "2020-03-%d\n"),
     (["-u", "-j", "-f", "%Y", "-Idate", "2020"], "2020-%m-%d\n"),
@@ -772,7 +764,18 @@ extension dateTest {
     (["-u", "-j", "0101", "-r", "0", "+%F"], "%a %b %e 01:01:00 UTC %Y\n"),
     (["-u", "-j", "0101", "+%F", "-r", "0"], "%F\n"),
     (["-u", "-j", "0101", "-r", "0"], "%a %b %e 01:01:00 UTC %Y\n"),
-  ])
+    (["-u", "-j", "-f", "%%", "%", "+%Y"], "%Y\n"),
+    (["-u", "-j", "-f", "%W", "10", "+%W"], "%W\n"),
+    (["-u", "-j", "-f", "%V", "10", "+%V"], "%V\n"),
+    (["-u", "-j", "-f", "", "", "+%Y"], "%Y\n"),
+    (["-u", "-j", "-f", "", "x", "+%Y"], "%Y\n"),
+    (["-u", "-j", "-f", "x", "x", "+%Y"], "%Y\n"),
+    (["-u", "-j", "-f", "%Y", "", "+%Y"], "%Y\n"),
+    (["-u", "-j", "-f", " ", " ", "+%Y"], "%Y\n"),
+    (["-u", "-j", "-f", "%Y", " 2020", "+%Y"], "%Y\n"),
+  ]
+
+  @Test("the parts of a date that aren't given come from today", arguments: restFromTodayCases)
   func takesTheRestFromToday(_ args: [String], _ format: String) async throws {
     try await run(output: Self.today(format), args: args, env: ["TZ": "UTC", "LC_ALL": "en_US.UTF-8"])
   }
