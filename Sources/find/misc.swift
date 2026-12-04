@@ -38,8 +38,6 @@
 
 import CMigration
 
-import Darwin
-
 /**
  * brace_subst --
  *  Replace occurrences of {} in s1 with s2 and return the result string.
@@ -81,17 +79,16 @@ func get_date(_ input: String, now: Int = DateTime().secs) -> Int {
     var unit = words[1].lowercased()
     if unit.hasSuffix("s") { unit.removeLast() }
     switch unit {
-      case "second", "sec": return now - time_t(n)
-      case "minute", "min": return now - time_t(n * 60)
-      case "hour": return now - time_t(n * 3600)
-      case "day": return now - time_t(n * 86400)
-      case "week": return now - time_t(n * 604800)
+      case "second", "sec": return now - n
+      case "minute", "min": return now - n * 60
+      case "hour": return now - n * 3600
+      case "day": return now - n * 86400
+      case "week": return now - n * 604800
       case "month", "year":
-        var t = now
-        guard var lt = localtime(&t)?.pointee else { return -1 }
-        if unit == "year" { lt.tm_year -= Int32(n) } else { lt.tm_mon -= Int32(n) }
-        lt.tm_isdst = -1
-        return mktime(&lt)
+        guard var lt = POSIXtime(local: DateTime(now)) else { return -1 }
+        if unit == "year" { lt.year -= n } else { lt.month -= n }
+        lt.isDST = nil
+        return lt.normalizeLocal()?.secs ?? -1
       default: return -1
     }
   }
@@ -115,18 +112,17 @@ func get_date(_ input: String, now: Int = DateTime().secs) -> Int {
                   "%Y-%m-%d", "%Y/%m/%d %H:%M:%S", "%Y/%m/%d %H:%M", "%Y/%m/%d", "%m/%d/%Y", "%b %d %Y %H:%M:%S",
                   "%b %d %Y %H:%M", "%b %d %Y", "%d %b %Y %H:%M:%S", "%d %b %Y %H:%M", "%d %b %Y",
                   "%Y%m%d" ]
+  // parsing starts from an all-zero time (day 0 of January 1900); every format gives at least a whole date
+  let blank = POSIXtime(year: 1900, month: 1, day: 0)
   for f in formats {
-    var tmv = tm()
-    tmv.tm_isdst = -1
-    let ok: Bool = body.withCString { b in
-      guard let end = strptime(b, f, &tmv) else { return false }
-      return end.pointee == 0
-    }
-    if !ok { continue }
+    // the whole text has to be used
+    guard let parsed = POSIXtime.parse(body, format: f, base: blank), parsed.remainder.isEmpty else { continue }
+    var t = parsed.time
     if let zoneOffset {
-      return timegm(&tmv) - time_t(zoneOffset)
+      guard let utc = t.normalizeUTC() else { return -1 }
+      return utc.secs - zoneOffset
     }
-    return mktime(&tmv)
+    return t.normalizeLocal()?.secs ?? -1
   }
   return -1
 }

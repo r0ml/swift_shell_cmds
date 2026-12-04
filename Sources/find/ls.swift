@@ -34,12 +34,6 @@
 
 import CMigration
 
-// import time_h
-// import unistd
-// import string_h
-
-import Darwin
-
 extension find {
   func printlong(name: String, accpath: String, sb: Stat) {
     
@@ -71,30 +65,23 @@ extension find {
     print("")
   }
   
-  func printtime(_ ftime: time_t) {
-    var longstring = [CChar](repeating: 0, count: 80)
-    var lnow: time_t = 0
+  func printtime(_ ftime: Int) {
+    let lnow = DateTime().secs
     var format: String
     // month before day, matching the system find
     let d_first = 0
-    
-    if lnow == 0 {
-      lnow = DateTime().secs
-    }
-    
+
     let SIXMONTHS = ((365 / 2) * 86400)
     if ftime + SIXMONTHS > lnow && ftime < lnow + SIXMONTHS {
       format = d_first != 0 ? "%e %b %R " : "%b %e %R "
     } else {
       format = d_first != 0 ? "%e %b  %Y " : "%b %e  %Y "
     }
-    var fftime = ftime
-    if let tm = localtime(&fftime) {
-      strftime(&longstring, longstring.count, format, tm)
+    if let t = POSIXtime(local: DateTime(ftime)) {
+      print(t.formatted(format), terminator: "")
     } else {
-      strlcpy(&longstring, "bad date val ", longstring.count)
+      print("bad date val ", terminator: "")
     }
-    print(String(cString: longstring), terminator: "")
   }
   
   func printlink(_ name: String) {
