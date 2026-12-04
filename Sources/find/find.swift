@@ -58,7 +58,7 @@ indirect enum P_un {
   
   case a_data(String, String)
   case c_data(String)
-  case re_data(Darwin.regex_t)
+  case re_data(POSIXRegex)
 }
 
 
@@ -173,20 +173,14 @@ struct PLAN {
   /*
    * find_compare --
    *  tell fts_open() how to order the traversal of the hierarchy.
-   *  This variant gives lexicographical order, i.e., alphabetical
-   *  order within each directory.
+   *  This variant gives the collation order of the current locale (as strcoll(3) does),
+   *  i.e., alphabetical order within each directory.
    */
   
   func find_compare(s1: FTSEntry, s2: FTSEntry) -> ComparisonResult {
-
-    let ss1 = s1.name!
-    let ss2 = s2.name!
-
-    //  let ss1 = String(cString: s1?.pointee.fts_name)
-    //  let ss2 = String(cString: s2?.pointee.fts_name)
-    
-    if ss1 > ss2 { return .orderedDescending }
-    else if ss1 < ss2 { return .orderedAscending }
+    let order = collate(Array(s1.name!.utf8), Array(s2.name!.utf8))
+    if order > 0 { return .orderedDescending }
+    else if order < 0 { return .orderedAscending }
     else { return .orderedSame }
   }
   /*

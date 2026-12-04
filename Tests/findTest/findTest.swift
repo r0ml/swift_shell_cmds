@@ -526,6 +526,59 @@ import Darwin
                   args: ["-s", ".", "-name", "*.txt", "-print", "-exec", "echo", "child", ";"], cd: root)
   }
 
+  /// A bad regular expression is reported with the system's message, before anything is searched.
+  @Test("regular expression errors name the primary and the pattern", arguments: [
+    ([".", "-regex", "["], "find: -regex: [: brackets ([ ]) not balanced\n"),
+    ([".", "-iregex", "["], "find: -iregex: [: brackets ([ ]) not balanced\n"),
+    ([".", "-regex", "a**"], "find: -regex: a**: repetition-operator operand invalid\n"),
+    ([".", "-regex", "\\("], "find: -regex: \\(: parentheses not balanced\n"),
+    ([".", "-regex", "\\{1"], "find: -regex: \\{1: braces not balanced\n"),
+    (["-E", ".", "-regex", "("], "find: -regex: (: parentheses not balanced\n"),
+    (["-E", ".", "-iregex", "a{2,1}"], "find: -iregex: a{2,1}: invalid repetition count(s)\n"),
+    (["-E", ".", "-regex", "+a"], "find: -regex: +a: repetition-operator operand invalid\n"),
+  ] as [([String], String)])
+  func regexErrors(_ args: [String], _ message: String) async throws {
+    let root = try makeFixture()
+    defer { rm(root) }
+    try await run(status: 1, output: "", error: message, args: args, cd: root)
+  }
+
+  /// The whole path has to match, and a "." is a whole (multibyte) character in a UTF-8 locale.
+  @Test func regexMatchesNonASCIIPaths() async throws {
+    let root = try makeFixture()
+    defer { rm(root) }
+    let f = try FileDescriptor.open(root.appending("\u{e9}.txt"), .writeOnly, options: .create,
+                                    permissions: FilePermissions(rawValue: 0o644))
+    try f.close()
+    let env = ["LC_ALL": "en_US.UTF-8"]
+    try await run(output: "./\u{e9}.txt\n", args: ["-s", ".", "-regex", ".*\u{e9}.*"], env: env, cd: root)
+    try await run(output: "./\u{e9}.txt\n", args: ["-s", ".", "-regex", "./.\\.txt"], env: env, cd: root)
+    try await run(output: "./\u{e9}.txt\n", args: ["-s", ".", "-iregex", "./\u{c9}\\.TXT"], env: env, cd: root)
+    // not a match unless it covers the whole path
+    try await run(output: "", args: ["-s", ".", "-regex", "\\./\u{e9}"], env: env, cd: root)
+  }
+
+  /// With -s the names in a directory come in the collation order of the locale, as the system find gives them
+  /// (these orders were recorded from it): byte order in the C locale, but punctuation and accents count for
+  /// less than letters in en_US.
+  @Test("-s sorts names the way the locale does", arguments: [
+    ("C", ".\n./a(b)c\n./a+c\n./a.c\n./aXc\n./abc\n./sp ace\n./\u{dc}n\u{ef}\n./\u{e9}.txt\n"),
+    ("en_US.UTF-8", ".\n./a.c\n./a(b)c\n./a+c\n./abc\n./aXc\n./\u{e9}.txt\n./sp ace\n./\u{dc}n\u{ef}\n"),
+  ] as [(String, String)])
+  func sortOrderFollowsLocale(_ locale: String, _ expected: String) async throws {
+    let base = try tmpdir()
+    let root = base.appending("findsort_\(getpid())_\(UInt32.random(in: 0...UInt32.max))")
+    try? root.removeTree()
+    try root.createDirectory(FilePermissions(rawValue: 0o755))
+    defer { rm(root) }
+    for name in ["a.c", "a+c", "a(b)c", "abc", "aXc", "\u{e9}.txt", "\u{dc}n\u{ef}", "sp ace"] {
+      let f = try FileDescriptor.open(root.appending(name), .writeOnly, options: .create,
+                                      permissions: FilePermissions(rawValue: 0o644))
+      try f.close()
+    }
+    try await run(output: expected, args: ["-s", "."], env: ["LC_ALL": locale], cd: root)
+  }
+
   @Test func print0() async throws {
     let root = try makeFixture()
     defer { rm(root) }

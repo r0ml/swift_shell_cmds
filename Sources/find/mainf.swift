@@ -61,7 +61,7 @@ var exitstatus : Int32 = 0
 
   // FIXME: these should really be CommandOptions
   var ftsoptions = FTSFlags()
-  var regexp_flags = Darwin.REG_BASIC
+  var regexpExtended = false      // -E: -regex and -iregex use extended regular expressions
   var mindepth : Int32 = -1
   var maxdepth : Int32 = -1
   var isdepth : Int32 = 0
@@ -119,7 +119,7 @@ var exitstatus : Int32 = 0
       
       switch (ch) {
       case "E":
-          regexp_flags |= Darwin.REG_EXTENDED
+          regexpExtended = true
       case "H":
           Hflag = true
           Lflag = false

@@ -1221,65 +1221,27 @@ extension find {
   }
   
   func f_regex(_ plan: PLAN, _ entry: inout FTSEntry) -> Bool {
-    var str: String
-    var len: Int
-    var pmatch = Darwin.regmatch_t()
-    var errcode: Int32
-    var matched = false
-    
-    if case var .re_data(pre) = plan.p_un {
-      str = entry.path
-      len = str.utf8.count
-      pmatch.rm_so = 0
-      pmatch.rm_eo = regoff_t(len)
-      
-      errcode = Darwin.regexec(&pre, str, 1, &pmatch, REG_STARTEND)
-      
-      if errcode != 0 && errcode != Darwin.REG_NOMATCH {
-        withUnsafeTemporaryAllocation(byteCount: Int(LINE_MAX), alignment: 1) { errbuf in
-          Darwin.regerror(errcode, &pre, errbuf.baseAddress, errbuf.count)
-          let rx = plan.flags & F_IGNCASE != 0 ? "-iregex" : "-regex"
-          let errstr = String(cString: errbuf.assumingMemoryBound(to: CChar.self).baseAddress!)
-          flushOut()
-          errx(1, "\(rx): \(errstr)")
-        }
-      }
-      
-      if errcode == 0 && pmatch.rm_so == 0 && pmatch.rm_eo == regoff_t(len) {
-        matched = true
-      }
-      
-      return matched
+    if case let .re_data(re) = plan.p_un {
+      // the whole path has to match: the leftmost-longest match then starts at the start and runs to the end
+      let path = Array(entry.path.utf8)
+      return re.firstMatch(in: path)?[0] == 0..<path.count
     }
     fatalError("badly formed plan")
-    
-    
   }
   
   func c_regex(_ option: OPTION, _ argvp: inout ArraySlice<String>) -> PLAN {
-    var new: PLAN
-    var pattern: String
-    var pre = Darwin.regex_t()
-    var errcode: Int32
+    let pattern = nextarg(option: option, argvp: &argvp)
+    let ignoreCase = option.flags & F_IGNCASE != 0
     
-    //    pre = malloc(MemoryLayout<regex_t>.size).assumingMemoryBound(to: regex_t.self)
-    //    if pre == nil {
-    //        err(1, nil)
-    //    }
-    
-    pattern = nextarg(option: option, argvp: &argvp)
-    
-    errcode = regcomp(&pre, pattern, regexp_flags | (option.flags & F_IGNCASE != 0 ? REG_ICASE : 0))
-    if errcode != 0 {
-      withUnsafeTemporaryAllocation(byteCount: Int(LINE_MAX), alignment: 1) { errbuf in
-        regerror(errcode, &pre, errbuf.baseAddress, errbuf.count)
-        errx(1, "\(option.flags & F_IGNCASE != 0 ? "-iregex" : "-regex"): \(pattern): \(errbuf)" )
-      }
+    let re: POSIXRegex
+    do {
+      re = try POSIXRegex(Array(pattern.utf8), extended: regexpExtended, ignoreCase: ignoreCase)
+    } catch {
+      errx(1, "\(ignoreCase ? "-iregex" : "-regex"): \(pattern): \(error.message)")
     }
     
-    new = PLAN(option)
-    new.p_un = .re_data(pre)
-    
+    var new = PLAN(option)
+    new.p_un = .re_data(re)
     return new
   }
   
