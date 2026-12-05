@@ -35,8 +35,6 @@
 
 import CMigration
 
-import Darwin
-
 @main final class hostname : ShellCommand {
   
   struct CommandOptions {
@@ -77,20 +75,19 @@ import Darwin
   
   func runCommand() throws(CmdErr) {
     if let arg = options.args.first {
-      // the length is in bytes, not characters
-      if sethostname(arg, Int32(arg.utf8.count)) != 0 {
-        err(1, "sethostname")
+      do {
+        try Sysctl.setString("kern.hostname", arg)
+      } catch {
+        warnc(error.code, "sethostname")
+        exit(1)
       }
     } else {
-      var hostnamed = Array<UInt8>(repeating: 0, count: Int(MAXHOSTNAMELEN))
-      var hostname = hostnamed.withUnsafeMutableBytes { p in
-        let px = p.baseAddress!.assumingMemoryBound(to: CChar.self)
-        if gethostname(px, Int(MAXHOSTNAMELEN)) != 0 {
-          err(1, "gethostname")
-          
-        }
-        
-        return String(cString: px)
+      var hostname: String
+      do {
+        hostname = try Sysctl.getString("kern.hostname")
+      } catch {
+        warnc(error.code, "gethostname")
+        exit(1)
       }
       if options.sflag != 0 {
         hostname = String(hostname.prefix { $0 != "." })
