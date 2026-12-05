@@ -461,7 +461,9 @@ import Darwin
   func listing(_ args: [String], _ expected: String) async throws {
     let root = try makeFixture()
     defer { rm(root) }
-    try await run(output: expected, args: ["-s"] + args, env: ["TZ": "UTC"], cd: root)
+    // FIND_DEBUG_SPAWN makes a failed -exec say what it was working with (the -exec cases have failed
+    // intermittently with "No such file or directory", and the message does not say why)
+    try await run(output: expected, args: ["-s"] + args, env: ["TZ": "UTC", "FIND_DEBUG_SPAWN": "1"], cd: root)
   }
 
   @Test("find reports errors with a non-zero status", arguments: failingCases)
@@ -577,6 +579,52 @@ import Darwin
       try f.close()
     }
     try await run(output: expected, args: ["-s", "."], env: ["LC_ALL": locale], cd: root)
+  }
+
+  /// Wildcard patterns, in the locale they were recorded in (these were recorded from the system find).
+  static let globCases: [(String, [String], String)] = [
+    ("en_US.UTF-8", ["-name", "*"], ".\n./.dot\n./[x]\n./a?b\n./a.txt\n./a*b\n./b1\n./c_2\n./É.txt\n"),
+    ("en_US.UTF-8", ["-name", "?.txt"], "./a.txt\n./É.txt\n"),
+    ("en_US.UTF-8", ["-name", "a?b"], "./a?b\n./a*b\n"),
+    ("en_US.UTF-8", ["-name", "a\\*b"], "./a*b\n"),
+    ("en_US.UTF-8", ["-name", "a[*]b"], "./a*b\n"),
+    ("en_US.UTF-8", ["-name", "[[]x]"], "./[x]\n"),
+    ("en_US.UTF-8", ["-name", "[!a-c]*"], ".\n./.dot\n./[x]\n./É.txt\n"),
+    ("en_US.UTF-8", ["-name", "[^a-c]*"], ".\n./.dot\n./[x]\n./É.txt\n"),
+    ("en_US.UTF-8", ["-name", "[[:upper:]]*"], "./É.txt\n"),
+    ("en_US.UTF-8", ["-name", "[[:alpha:]]?"], "./b1\n"),
+    ("en_US.UTF-8", ["-name", "*.[tT][xX][tT]"], "./a.txt\n./É.txt\n"),
+    ("en_US.UTF-8", ["-name", "[a-]*"], "./a?b\n./a.txt\n./a*b\n"),
+    ("en_US.UTF-8", ["-name", ".*"], ".\n./.dot\n"),
+    ("en_US.UTF-8", ["-name", "c_?"], "./c_2\n"),
+    ("en_US.UTF-8", ["-iname", "*.txt"], "./a.txt\n./É.txt\n"),
+    ("en_US.UTF-8", ["-iname", "é*"], "./É.txt\n"),
+    ("en_US.UTF-8", ["-iname", "É.TXT"], "./É.txt\n"),
+    ("en_US.UTF-8", ["-iname", "[a-b]*"], "./a?b\n./a.txt\n./a*b\n./b1\n"),
+    ("en_US.UTF-8", ["-name", "É*"], "./É.txt\n"),
+    ("en_US.UTF-8", ["-name", "?.TXT"], ""),
+    ("en_US.UTF-8", ["-path", "./a?b"], "./a?b\n./a*b\n"),
+    ("en_US.UTF-8", ["-ipath", "./A*"], "./a?b\n./a.txt\n./a*b\n"),
+    ("en_US.UTF-8", ["-wholename", "./[ab]*"], "./a?b\n./a.txt\n./a*b\n./b1\n"),
+    ("C", ["-name", "?.txt"], "./a.txt\n"),
+    ("C", ["-iname", "é*"], ""),
+    ("C", ["-name", "É*"], "./É.txt\n"),
+    ("C", ["-name", "[[:alpha:]]?"], "./b1\n"),
+  ]
+
+  @Test("shell wildcards in -name, -iname, -path match as the system find does", arguments: globCases)
+  func globs(_ locale: String, _ primary: [String], _ expected: String) async throws {
+    let base = try tmpdir()
+    let root = base.appending("findglob_\(getpid())_\(UInt32.random(in: 0...UInt32.max))")
+    try? root.removeTree()
+    try root.createDirectory(FilePermissions(rawValue: 0o755))
+    defer { rm(root) }
+    for name in ["a*b", "a?b", "[x]", "É.txt", "é.TXT", "a.txt", "A.TXT", "b1", "c_2", ".dot"] {
+      let f = try FileDescriptor.open(root.appending(name), .writeOnly, options: .create,
+                                      permissions: FilePermissions(rawValue: 0o644))
+      try f.close()
+    }
+    try await run(output: expected, args: ["-s", "."] + primary, env: ["LC_ALL": locale], cd: root)
   }
 
   @Test func print0() async throws {

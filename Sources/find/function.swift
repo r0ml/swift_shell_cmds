@@ -360,20 +360,29 @@ extension find {
     //    #if HAVE_STRUCT_STAT_ST_FLAGS
     if entry.statp.flags.containsAny(of: [.userAppend, .userImmutable]) &&
         !entry.statp.flags.containsAny(of: [.systemAppend, .systemImmutable]) &&
-        geteuid() == 0 {
-      lchflags(entry.accpath, entry.statp.flags.subtracting([.userAppend, .userImmutable]).rawValue)
+        effectiveUserId == 0 {
+      // the result is ignored; if the flags can't be cleared the removal below reports the failure
+      try? FilePath(entry.accpath).setFlags(entry.statp.flags.subtracting([.userAppend, .userImmutable]))
     }
     //    #endif
-    
+
     let fts_path = entry.path
-    
+
     if entry.statp.type == .directory {
-      if rmdir(entry.accpath) < 0 && errno != ENOTEMPTY {
-        warn("-delete: rmdir(\(fts_path))")
+      do {
+        try FilePath(entry.accpath).removeDirectory()
+      } catch {
+        if error.code != Errno.directoryNotEmpty.rawValue {
+          flushOut()
+          warnc(error.code, "-delete: rmdir(\(fts_path))")
+        }
       }
     } else {
-      if unlink(entry.accpath) < 0 {
-        warn("-delete: unlink(\(fts_path))")
+      do {
+        try FilePath(entry.accpath).removeFile()
+      } catch {
+        flushOut()
+        warnc(error.code, "-delete: unlink(\(fts_path))")
       }
     }
     
@@ -497,6 +506,9 @@ extension find {
     let rc = posix_spawnp(&pid, argv[0], &actions, nil, cargs, environ)
     if rc != 0 {
       warnx("\(argv[0]): \(String(cString: strerror(rc)))")
+      if Environment["FIND_DEBUG_SPAWN"] != nil {
+        spawnDiagnostic(argv[0], cd: cd, code: rc)
+      }
       return Int32(127) << 8
     }
     
@@ -507,6 +519,30 @@ extension find {
       }
     }
     return status
+  }
+  
+  /// Says what a failed spawn was working with, when FIND_DEBUG_SPAWN is set: the program, the directory the
+  /// child was to start in (and whether it exists), find's own directories, and what a PATH search finds.
+  /// A "No such file or directory" can come from the program or from the directory, and this tells which.
+  func spawnDiagnostic(_ command: String, cd: String?, code: Int32) {
+    func exists(_ path: String) -> String {
+      do {
+        _ = try FilePath(path).stat(followTargetSymlink: true)
+        return "yes"
+      } catch {
+        return "no (\(POSIXErrno(error).description))"
+      }
+    }
+    let cwd: String
+    do {
+      cwd = try Environment.currentDirectory().string
+    } catch {
+      cwd = "unavailable (\(error.description))"
+    }
+    warnx("spawn diagnostic: command=\(command) error=\(code) "
+          + "cd=\(cd ?? "(none)") cd exists: \(cd.map(exists) ?? "n/a") "
+          + "startdir=\(startdir.isEmpty ? "(empty)" : startdir) cwd=\(cwd) "
+          + "PATH=\(Environment["PATH"] ?? "(unset)") found=\(searchPath(for: command) ?? "(not found)")")
   }
   
   func do_exec(_ plan : PLAN, _ entry : FTSEntry?) -> Bool {
@@ -520,8 +556,10 @@ extension find {
       
       // -exec runs in the directory find was started in; -execdir runs in the directory
       // containing the file, which is where fts has already changed to.
+      // If the starting directory couldn't be determined there is nothing to change to, and the
+      // child keeps the current directory (an empty path would make chdir fail with ENOENT).
       var cwd : String?
-      if (plan.flags & F_EXECDIR) == 0 && !ftsoptions.contains(.NOCHDIR) {
+      if (plan.flags & F_EXECDIR) == 0 && !ftsoptions.contains(.NOCHDIR) && !startdir.isEmpty {
         cwd = startdir
       }
       
@@ -987,9 +1025,8 @@ extension find {
     } else {
       name = entry.name
     }
-    if case let .c_data(cd) = plan.p_un {
-      return (fnmatch(cd, name,
-                      ((plan.flags & F_IGNCASE) != 0) ? FNM_CASEFOLD : 0) == 0)
+    if case let .c_data(cd) = plan.p_un, let name {
+      return fnmatch(cd, name, caseInsensitive: (plan.flags & F_IGNCASE) != 0)
     }
     fatalError("badly formed plan")
     
@@ -1131,8 +1168,7 @@ extension find {
    */
   func f_path(plan: PLAN, entry: inout FTSEntry) -> Bool {
     if case let .c_data(cd) = plan.p_un {
-      return (Darwin.fnmatch(cd, entry.path,
-                      ((plan.flags & F_IGNCASE) != 0) ? FNM_CASEFOLD : 0) == 0)
+      return fnmatch(cd, entry.path, caseInsensitive: (plan.flags & F_IGNCASE) != 0)
     }
     fatalError("badly formed plan")
     
@@ -1183,19 +1219,17 @@ extension find {
       new.flags |= F_ATLEAST
       perm.removeFirst()
     } else if perm.hasPrefix("+") {
-      if let set = Darwin.setmode(String(perm.dropFirst())) {
+      if FileMode(parsing: String(perm.dropFirst())) != nil {
         new.flags |= F_ANY
         perm.removeFirst()
-        free(set)
       }
     }
     
-    guard let set = Darwin.setmode(perm) else {
+    guard let mode = FileMode(parsing: perm) else {
       errx(1, "\(option.name): \(perm): illegal mode string")
     }
     
-    new.p_un = .m_data(getmode(set, 0) & 0o7777)
-    Darwin.free(set)
+    new.p_un = .m_data(mode.rawValue & 0o7777)
     return new
   }
   
