@@ -38,8 +38,6 @@
 
 import CMigration
 
-import Darwin
-
 extension find {
   
   func COMPARE<T : Equatable & Comparable>(_ a: T, _ b: T, _ plan: PLAN) -> Bool {
@@ -279,23 +277,8 @@ extension find {
   
   
   func f_acl(_ plan: PLAN, _ entry: inout FTSEntry) -> Bool {
-    var ae: acl_entry_t?
-    
-    var match = false
-    let facl = acl_get_link_np(entry.accpath, ACL_TYPE_EXTENDED)
-    if facl != nil {
-      if acl_get_entry(facl, ACL_FIRST_ENTRY.rawValue, &ae) == 0 {
-        match = true
-      }
-      acl_free(UnsafeMutableRawPointer(facl) )
-    }
-    return match
+    !FilePath(entry.accpath).extendedACLEntries.isEmpty
   }
-  
-  
-  
-  
-  
   
   func c_acl(_ option: OPTION, _ argvp: inout ArraySlice<String>) -> PLAN {
     // FIXME: all the other apple oses
@@ -307,24 +290,12 @@ extension find {
   
 #if os(macOS) || os(iOS) || os(visionOS) || os(tvOS) || os(watchOS)
   func f_xattr(_ plan: PLAN, _ entry: inout FTSEntry) -> Bool {
-    var xattr: ssize_t
-    var match = false
-    xattr = listxattr(entry.accpath, nil, 0, XATTR_NOFOLLOW)
-    if xattr > 0 {
-      match = true
-    }
-    return match
+    !FilePath(entry.accpath).extendedAttributes.isEmpty
   }
   
   func f_xattrname(_ plan: PLAN, _ entry: inout FTSEntry) -> Bool {
-    var xattr: ssize_t
-    var match = false
     if case let .c_data(cd) = plan.p_un {
-      xattr = getxattr(entry.accpath, cd, nil, 0, 0, XATTR_NOFOLLOW)
-      if xattr > 0 {
-        match = true
-      }
-      return match
+      return FilePath(entry.accpath).extendedAttributes[cd] != nil
     }
     fatalError("badly formed plan")
   }
@@ -792,7 +763,7 @@ extension find {
       fatalError("badly formed plan")
       
     default:
-      abort()
+      fatalError("badly formed plan")
     }
   }
   
@@ -1440,11 +1411,11 @@ extension find {
   }
   
   func f_openparen(_ plan: PLAN, _ entry: inout FTSEntry) -> Bool {
-    abort()
+    fatalError("-( is resolved when the plan is formed and is never executed")
   }
   
   func f_closeparen(_ plan: PLAN, _ entry: inout FTSEntry) -> Bool {
-    abort()
+    fatalError("-) is resolved when the plan is formed and is never executed")
   }
   
   
@@ -1495,6 +1466,6 @@ extension find {
   func f_quit(_ plan: PLAN, _ entry: inout FTSEntry) async -> Bool {
     await finish_execplus()
     flushOut()
-    exit(exitstatus)
+    exit(Int(exitstatus))
   }
 }

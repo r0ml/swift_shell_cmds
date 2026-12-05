@@ -633,6 +633,52 @@ import Darwin
     try await run(output: "./a/b/f2.txt\0./a/f1.txt\0", args: "-s", ".", "-name", "f?.txt", "-print0", cd: root)
   }
 
+  // -xattr, -xattrname and -acl look at the file itself (a symbolic link is not followed)
+
+  @Test func xattrFindsFilesWithAttributes() async throws {
+    let root = try makeFixture()
+    defer { rm(root) }
+    #expect(setxattr(root.appending("a/f1.txt").string, "user.findtest", "1", 1, 0, 0) == 0)
+    #expect(setxattr(root.appending("d/lines.txt").string, "user.other", "2", 1, 0, 0) == 0)
+    try await run(output: "./a/f1.txt\n./d/lines.txt\n", args: "-s", ".", "-type", "f", "-xattr", cd: root)
+  }
+
+  @Test func xattrnameFindsFilesWithThatAttribute() async throws {
+    let root = try makeFixture()
+    defer { rm(root) }
+    #expect(setxattr(root.appending("a/f1.txt").string, "user.findtest", "1", 1, 0, 0) == 0)
+    #expect(setxattr(root.appending("d/lines.txt").string, "user.other", "2", 1, 0, 0) == 0)
+    try await run(output: "./a/f1.txt\n", args: "-s", ".", "-xattrname", "user.findtest", cd: root)
+    try await run(output: "./d/lines.txt\n", args: "-s", ".", "-xattrname", "user.other", cd: root)
+    try await run(output: "", args: "-s", ".", "-xattrname", "user.absent", cd: root)
+  }
+
+  @Test func xattrDoesNotFollowSymbolicLinks() async throws {
+    let root = try makeFixture()
+    defer { rm(root) }
+    // d/link points at a/f1.txt; the attribute is on the target only
+    #expect(setxattr(root.appending("a/f1.txt").string, "user.findtest", "1", 1, 0, 0) == 0)
+    try await run(output: "./a/f1.txt\n", args: "-s", ".", "-xattrname", "user.findtest", cd: root)
+    try await run(output: "./a/f1.txt\n", args: "-s", ".", "-xattr", "-type", "f", cd: root)
+    try await run(output: "", args: "-s", ".", "-type", "l", "-xattr", cd: root)
+  }
+
+  @Test func aclFindsFilesWithAnExtendedACL() async throws {
+    let root = try makeFixture()
+    defer { rm(root) }
+    let file = root.appending("a/b/f2.txt")
+    let result = try await DarwinProcess().run("/bin/chmod", args: "+a", "everyone allow read", file.string)
+    #expect(result.code == 0, Comment("\(result.error)"))
+    try await run(output: "./a/b/f2.txt\n", args: "-s", ".", "-acl", cd: root)
+    try await run(output: "", args: "-s", ".", "-type", "d", "-acl", cd: root)
+  }
+
+  @Test func aclFindsNothingWithoutACLs() async throws {
+    let root = try makeFixture()
+    defer { rm(root) }
+    try await run(output: "", args: ".", "-acl", cd: root)
+  }
+
   @Test func deleteFile() async throws {
     let root = try makeFixture()
     defer { rm(root) }
