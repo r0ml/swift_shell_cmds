@@ -38,18 +38,17 @@
 
 import CMigration
 
-import Darwin
 
 indirect enum P_un {
-  case g_data(_ a : Darwin.gid_t)
-  case i_data(_ a : Darwin.ino_t)
-  case m_data(_ a : Darwin.mode_t)
+  case g_data(_ a : GroupID)
+  case i_data(_ a : Inode)
+  case m_data(_ a : FileMode)
   case fl_flags(_ a : UInt32, _ b : UInt32)
-  case l_data(_ a : Darwin.nlink_t)
+  case l_data(_ a : Int)
   case d_data(Int16)
-  case o_data(Darwin.off_t)
-  case t_data(Darwin.timespec)
-  case u_data(Darwin.uid_t)
+  case o_data(Int64)
+  case t_data(DateTime)
+  case u_data(UserID)
   case mt_data(Int16)
   
   // need the indirect for this one.
@@ -67,7 +66,7 @@ indirect enum P_un {
 class ex {
   var e_argv : [String] = []  /* argv array */
   var e_orig : [String] = []   /* original strings */
-  var e_argmax = Int(Darwin._POSIX_ARG_MAX)
+  var e_argmax = 4096   // _POSIX_ARG_MAX, the POSIX minimum
 //  var e_len : [Int] = []    /* allocated length */
 //  var e_pbnum : Int32 = 0    /* base num. of args. used */
 //  var e_pbnum : Int32 = 0    /* base num. of args. used */
@@ -97,8 +96,8 @@ struct PLAN {
     self.flags = option.flags
   }
 
-  func execute(_ b : inout FTSEntry) -> Bool {
-    return option.execute?(self, &b) ?? false
+  func execute(_ b : inout FTSEntry) async -> Bool {
+    return await option.execute?(self, &b) ?? false
   }
   
   var name : String { option.name }
@@ -246,7 +245,7 @@ extension find {
    *  take a search plan and an array of search paths and executes the plan
    *  over all FTSENT's returned for the given search paths.
    */
-  func find_execute(plan: [PLAN], paths: [String]) -> Int32 {
+  func find_execute(plan: [PLAN], paths: [String]) async -> Int32 {
     var myPaths: [String] = []
     var nonSearchableDirFound : Int32 = 0
 
@@ -327,13 +326,13 @@ extension find {
       }
       
       for p in plan {
-        let j = p.execute(&entryz)
+        let j = await p.execute(&entryz)
         if j == false {
           break
         }
       }
     }
-    finish_execplus()
+    await finish_execplus()
     
     return exitstatus
   }

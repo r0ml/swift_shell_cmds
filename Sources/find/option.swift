@@ -41,7 +41,7 @@ import CMigration
 typealias creat_f = (_ a : OPTION, _ b :inout ArraySlice<String>) -> PLAN
 
 // the 'inout' is only required for 'f_prune' which needs to use .setAction -- which is mutating
-typealias exec_f = ( _ a : PLAN, _ b : inout FTSEntry ) -> Bool
+typealias exec_f = ( _ a : PLAN, _ b : inout FTSEntry ) async -> Bool
 
 
 struct OPTION {

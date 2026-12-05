@@ -184,7 +184,7 @@ var exitstatus : Int32 = 0
     return opts
   }
     
-  func runCommand() throws(CmdErr) {
+  func runCommand() async throws(CmdErr) {
     var opts = options!
     if let cwd = try? Environment.currentDirectory() {
       startdir = cwd.string
@@ -196,7 +196,7 @@ var exitstatus : Int32 = 0
       ftsoptions.insert(.NOCHDIR)
     }
     
-    let ch = find_execute(plan: find_formplan( &opts.args ), paths: p)
+    let ch = await find_execute(plan: find_formplan( &opts.args ), paths: p)
     flushOut()
     if ch != 0 {
       throw CmdErr(Int(ch))

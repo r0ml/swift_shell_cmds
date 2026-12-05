@@ -194,13 +194,13 @@ extension find {
   func f_Xmin(_ plan: PLAN, _ entry: inout FTSEntry) -> Bool {
     if case let .t_data(td) = plan.p_un {
       if plan.flags & F_TIME_C != 0 {
-        return COMPARE((now - entry.statp.st_ctim.tv_sec + 60 - 1) / 60, td.tv_sec, plan)
+        return COMPARE((now - DateTime(entry.statp.st_ctim).secs + 60 - 1) / 60, td.secs, plan)
       } else if plan.flags & F_TIME_A != 0 {
-        return COMPARE((now - entry.statp.st_atim.tv_sec + 60 - 1) / 60, td.tv_sec, plan)
+        return COMPARE((now - DateTime(entry.statp.st_atim).secs + 60 - 1) / 60, td.secs, plan)
       } else if plan.flags & F_TIME_B != 0 {
-        return COMPARE((now - entry.statp.st_birthtim.tv_sec + 60 - 1) / 60, td.tv_sec, plan)
+        return COMPARE((now - DateTime(entry.statp.st_birthtim).secs + 60 - 1) / 60, td.secs, plan)
       } else {
-        return COMPARE((now - entry.statp.st_mtim.tv_sec + 60 - 1) / 60, td.tv_sec, plan)
+        return COMPARE((now - DateTime(entry.statp.st_mtim).secs + 60 - 1) / 60, td.secs, plan)
       }
     }
     fatalError("badly formed plan")
@@ -212,35 +212,35 @@ extension find {
     var new = PLAN(option)
     var endch : Character?
     
-    var td = timespec()
-    td.tv_sec = find_parsenum(plan: &new, option: option.name, vp: nmins, endch: &endch)
-    td.tv_nsec = 0
+    var td = DateTime()
+    td.secs = find_parsenum(plan: &new, option: option.name, vp: nmins, endch: &endch)
+    td.nanosecs = 0
     new.p_un = .t_data(td)
     if (new.flags & F_ELG_MASK) == F_LESSTHAN {
-      td.tv_sec += 1
+      td.secs += 1
       new.p_un = .t_data(td)
     }
     return new
   }
   
   func f_Xtime(plan: PLAN, entry: inout FTSEntry) -> Bool {
-    var xtime: time_t
+    var xtime: Int
     
     if plan.flags & F_TIME_A != 0 {
-      xtime = entry.statp.st_atim.tv_sec
+      xtime = DateTime(entry.statp.st_atim).secs
     } else if plan.flags & F_TIME_B != 0 {
-      xtime = entry.statp.st_birthtim.tv_sec
+      xtime = DateTime(entry.statp.st_birthtim).secs
     } else if plan.flags & F_TIME_C != 0 {
-      xtime = entry.statp.st_ctim.tv_sec
+      xtime = DateTime(entry.statp.st_ctim).secs
     } else {
-      xtime = entry.statp.st_mtim.tv_sec
+      xtime = DateTime(entry.statp.st_mtim).secs
     }
     
     if case let .t_data(td) = plan.p_un {
       if plan.flags & F_EXACTTIME != 0 {
-        return COMPARE(now - xtime, td.tv_sec, plan)
+        return COMPARE(now - xtime, td.secs, plan)
       } else {
-        return COMPARE((now - xtime + (unix2003_compat ? 0 : 86400 - 1)) / 86400, td.tv_sec, plan)
+        return COMPARE((now - xtime + (unix2003_compat ? 0 : 86400 - 1)) / 86400, td.secs, plan)
       }
     }
     fatalError("badly formed plan")
@@ -250,12 +250,12 @@ extension find {
     let value = nextarg(option: option, argvp: &argvp)
     ftsoptions.remove(.NOSTAT)
     var new = PLAN(option)
-    var td = timespec()
-    td.tv_sec = Int(find_parsetime(plan: &new, option: option.name, vp: value))
-    td.tv_nsec = 0
+    var td = DateTime()
+    td.secs = Int(find_parsetime(plan: &new, option: option.name, vp: value))
+    td.nanosecs = 0
     new.p_un = .t_data(td)
     if !(new.flags & F_EXACTTIME != 0) && !unix2003_compat {
-      td.tv_sec += 1
+      td.secs += 1
       new.p_un = .t_data(td)
     }
     return new
@@ -460,7 +460,7 @@ extension find {
   }
   
   
-  func f_exec(_ plan: PLAN, _ entry: inout FTSEntry) -> Bool {
+  func f_exec(_ plan: PLAN, _ entry: inout FTSEntry) async -> Bool {
     
     if case let .ex_data(epee) = plan.p_un {
       
@@ -483,42 +483,31 @@ extension find {
         epee.e_argv = epee.e_orig.map { brace_subst($0, file) }
       }
       
-      return do_exec(plan, entry)
+      return await do_exec(plan, entry)
     }
     fatalError("badly formed plan")
   }
   
   /// Runs `argv` (searching PATH), waits for it to finish, and returns the wait(2) status.
-  /// If `cd` is non-nil the child starts in that directory.
-  func spawnAndWait(_ argv: [String], cd: String?) -> Int32 {
-    var actions: posix_spawn_file_actions_t? = nil
-    posix_spawn_file_actions_init(&actions)
-    defer { posix_spawn_file_actions_destroy(&actions) }
-    if let cd {
-      posix_spawn_file_actions_addchdir_np(&actions, cd)
-    }
-    
-    var cargs: [UnsafeMutablePointer<CChar>?] = argv.map { strdup($0) }
-    cargs.append(nil)
-    defer { cargs.forEach { free($0) } }
-    
-    var pid = pid_t()
-    let rc = posix_spawnp(&pid, argv[0], &actions, nil, cargs, environ)
-    if rc != 0 {
-      warnx("\(argv[0]): \(String(cString: strerror(rc)))")
+  /// The child shares find's stdin, stdout and stderr; if `cd` is non-nil it starts in that directory.
+  func spawnAndWait(_ argv: [String], cd: String?) async -> Int32 {
+    do {
+      let result = try await DarwinProcess().run(argv[0],
+                                                 withStdin: FileDescriptor.standardInput,
+                                                 args: Array(argv.dropFirst()),
+                                                 cd: cd.map { FilePath($0) },
+                                                 output: (.standardOutput, .standardError))
+      return result.rawStatus
+    } catch let error as POSIXErrno {
+      warnc(error.code, argv[0])
       if Environment["FIND_DEBUG_SPAWN"] != nil {
-        spawnDiagnostic(argv[0], cd: cd, code: rc)
+        spawnDiagnostic(argv[0], cd: cd, code: error.code)
       }
       return Int32(127) << 8
+    } catch {
+      warnx("\(argv[0]): \(error)")
+      return Int32(-1)
     }
-    
-    var status: Int32 = 0
-    while waitpid(pid, &status, 0) == -1 {
-      if errno != EINTR {
-        return Int32(-1)
-      }
-    }
-    return status
   }
   
   /// Says what a failed spawn was working with, when FIND_DEBUG_SPAWN is set: the program, the directory the
@@ -545,7 +534,7 @@ extension find {
           + "PATH=\(Environment["PATH"] ?? "(unset)") found=\(searchPath(for: command) ?? "(not found)")")
   }
   
-  func do_exec(_ plan : PLAN, _ entry : FTSEntry?) -> Bool {
+  func do_exec(_ plan : PLAN, _ entry : FTSEntry?) async -> Bool {
     if case let .ex_data(epee) = plan.p_un {
       if (plan.flags & F_NEEDOK) != 0 && !queryuser(epee.e_argv) {
         return false
@@ -563,7 +552,7 @@ extension find {
         cwd = startdir
       }
       
-      let status = spawnAndWait(epee.e_argv, cd: cwd)
+      let status = await spawnAndWait(epee.e_argv, cd: cwd)
       
       epee.e_argv = epee.e_orig
       
@@ -655,11 +644,11 @@ extension find {
   }
 
   
-  func finish_execplus() {
+  func finish_execplus() async {
     // the most recently created -exec ... + runs first, like the original
     for p in lastexecplus.reversed() {
       if case let .ex_data(epee) = p.p_un, epee.e_argv.count > epee.e_orig.count {
-        let _ = do_exec(p, nil)
+        let _ = await do_exec(p, nil)
       }
     }
   }
@@ -843,7 +832,7 @@ extension find {
    */
   func f_group(_ plan: PLAN, _ entry: inout FTSEntry) -> Bool {
     if case let .g_data(gd) = plan.p_un {
-      return COMPARE(entry.statp.groupID.rawValue, gd, plan)
+      return COMPARE(entry.statp.groupID, gd, plan)
     }
     fatalError("badly formed plan")
     
@@ -874,7 +863,7 @@ extension find {
       gid = UInt32(find_parsenum(plan: &new, option: option.name, vp: cp, endch: &endch))
     }
     
-    new.p_un = .g_data(gid)
+    new.p_un = .g_data(GroupID(gid))
     return new
   }
   
@@ -904,7 +893,7 @@ extension find {
    */
   func f_inum(_ plan: PLAN, _ entry: inout FTSEntry) -> Bool {
     if case let .i_data(id) = plan.p_un {
-      return COMPARE(entry.statp.inode.rawValue, id, plan)
+      return COMPARE(entry.statp.inode, id, plan)
     }
     fatalError("badly formed plan")
     
@@ -919,7 +908,7 @@ extension find {
 
     new = PLAN(option)
     var endch : Character?
-    new.p_un = .i_data(ino_t(find_parsenum(plan: &new, option: option.name, vp: inum_str, endch: &endch)))
+    new.p_un = .i_data(Inode(.init(find_parsenum(plan: &new, option: option.name, vp: inum_str, endch: &endch))))
     return new
   }
   
@@ -949,7 +938,7 @@ extension find {
     } catch {
       errx(1, "\(fn): \(POSIXErrno(error).localizedDescription)")
     }
-    new.p_un = .i_data(sb.inode.rawValue)
+    new.p_un = .i_data(sb.inode)
     return new
   }
   
@@ -960,7 +949,7 @@ extension find {
    */
   func f_links(_ plan: PLAN, _ entry: inout FTSEntry) -> Bool {
     if case let .l_data(ld) = plan.p_un {
-      return COMPARE(entry.statp.linkCount, Int(ld), plan)
+      return COMPARE(entry.statp.linkCount, ld, plan)
     }
     fatalError("badly formed plan")
   }
@@ -974,7 +963,7 @@ extension find {
 
     new = PLAN(option)
     var endch : Character?
-    new.p_un = .l_data( nlink_t(find_parsenum(plan: &new, option: option.name, vp: nlinks, endch: &endch)))
+    new.p_un = .l_data(find_parsenum(plan: &new, option: option.name, vp: nlinks, endch: &endch))
     return new
   }
   
@@ -1050,32 +1039,30 @@ extension find {
    *  file.
    */
   func f_newer(_ plan: PLAN, _ entry: inout FTSEntry) -> Bool {
-    var ft: timespec
+    var ft: DateTime
     
     if ((plan.flags & F_TIME_C) != 0) {
-      ft = entry.statp.st_ctim
+      ft = DateTime(entry.statp.st_ctim)
     }
     /*
      * rdar://problem/77588562 - this segment is covered by
      * HAVE_STRUCT_STAT_ST_BIRTHTIME upstream, which is wrong.
      */
     else if ((plan.flags & F_TIME_A) != 0) {
-      ft = entry.statp.st_atim
+      ft = DateTime(entry.statp.st_atim)
     }
     // FIXME: ar
     // #if HAVE_STRUCT_STAT_ST_BIRTHTIME
     else if ((plan.flags & F_TIME_B) != 0) {
-      ft = entry.statp.st_birthtim
+      ft = DateTime(entry.statp.st_birthtim)
     }
     // #endif
     else {
-      ft = entry.statp.st_mtim
+      ft = DateTime(entry.statp.st_mtim)
     }
     
     if case let .t_data(td) = plan.p_un {
-      return (ft.tv_sec > td.tv_sec ||
-              (ft.tv_sec == td.tv_sec &&
-               ft.tv_nsec > td.tv_nsec))
+      return ft > td
     }
     fatalError("badly formed plan")
     
@@ -1092,13 +1079,13 @@ extension find {
     /* compare against what */
     
     if ((option.flags & F_TIME2_T) != 0) {
-      var td = Darwin.timespec()
-      td.tv_sec = get_date(fn_or_tspec, now: now)
-      if (td.tv_sec == time_t(-1)) {
+      var td = DateTime()
+      td.secs = get_date(fn_or_tspec, now: now)
+      if (td.secs == -1) {
         errx(1, "Can't parse date/time: \(fn_or_tspec)")
       }
       /* Use the seconds only in the comparison. */
-      td.tv_nsec = 999999999
+      td.nanosecs = 999999999
       new.p_un = .t_data(td)
     } else {
       /* rdar://problem/77588562 - see c_samefile() above. */
@@ -1111,19 +1098,19 @@ extension find {
         errx(1, "\(fn_or_tspec): \(POSIXErrno(error).localizedDescription)")
       }
       if ((option.flags & F_TIME2_C) != 0) {
-        new.p_un  = .t_data(sb.st_ctim)
+        new.p_un  = .t_data(DateTime(sb.st_ctim))
       }
       else if ((option.flags & F_TIME2_A) != 0) {
-        new.p_un = .t_data(sb.st_atim)
+        new.p_un = .t_data(DateTime(sb.st_atim))
       }
       // FIXME: harrumph
       // #if HAVE_STRUCT_STAT_ST_BIRTHTIME
       else if ((option.flags & F_TIME2_B) != 0) {
-        new.p_un = .t_data(sb.st_birthtim)
+        new.p_un = .t_data(DateTime(sb.st_birthtim))
       }
       // #endif
       else {
-        new.p_un = .t_data(sb.st_mtim)
+        new.p_un = .t_data(DateTime(sb.st_mtim))
       }
     }
     return new
@@ -1186,6 +1173,7 @@ extension find {
   func f_perm(_ plan: PLAN, _ entry: inout FTSEntry) -> Bool {
     if case let .m_data(md) = plan.p_un {
       let mode = entry.statp.permissions.rawValue & 0o7777
+      let md = md.rawValue
       if ((plan.flags & F_ATLEAST) != 0) {
         return (md | mode) == mode
       }
@@ -1229,7 +1217,7 @@ extension find {
       errx(1, "\(option.name): \(perm): illegal mode string")
     }
     
-    new.p_un = .m_data(mode.rawValue & 0o7777)
+    new.p_un = .m_data(FileMode(mode.rawValue & 0o7777))
     return new
   }
   
@@ -1298,14 +1286,14 @@ extension find {
     var size_str: String
     var new: PLAN
     var endch: Character?
-    var scale = off_t()
+    var scale: Int64 = 0
     
     size_str = nextarg(option: option, argvp: &argvp)
     ftsoptions.remove(.NOSTAT)
 
     new = PLAN(option)
     endch = nil
-    new.p_un = .o_data(off_t(find_parsenum(plan: &new, option: option.name, vp: size_str, endch: &endch, trailingOK: true)))
+    new.p_un = .o_data(Int64(find_parsenum(plan: &new, option: option.name, vp: size_str, endch: &endch, trailingOK: true)))
     if endch != nil {
       divsize = 0
       
@@ -1329,7 +1317,7 @@ extension find {
       if case let .o_data(oo) = new.p_un {
         
         
-        if oo > QUAD_MAX / scale {
+        if oo > Int64.max / scale {
           errx(1, "\(option.name): \(size_str): value too large")
         }
         new.p_un = .o_data(oo * scale)
@@ -1350,7 +1338,7 @@ extension find {
   
   func f_type(_ plan: PLAN, _ entry: inout FTSEntry) -> Bool {
     if case let .m_data(md) = plan.p_un {
-      let mdd = FileType(rawValue: md)
+      let mdd = FileType(rawValue: md.rawValue)
       if mdd == FileType.directory {
         return entry.info == .D || entry.info == .DC || entry.info == .DNR || entry.info == .DOT || entry.info == .DP
       } else {
@@ -1391,13 +1379,13 @@ extension find {
     }
     
     new = PLAN(option)
-    new.p_un = .m_data(mask)
+    new.p_un = .m_data(FileMode(mask))
     return new
   }
   
   func f_user(plan: PLAN, entry: inout FTSEntry) -> Bool {
     if case let .u_data(ud) = plan.p_un {
-      return COMPARE(entry.statp.userID.rawValue, ud, plan)
+      return COMPARE(entry.statp.userID, ud, plan)
     }
     fatalError("badly formed plan")
     
@@ -1428,7 +1416,7 @@ extension find {
       uid = UInt32(find_parsenum(plan: &new, option: option.name, vp: cp, endch: &endch))
     }
     
-    new.p_un = .u_data(uid)
+    new.p_un = .u_data(UserID(uid))
     return new
   }
   
@@ -1437,12 +1425,12 @@ extension find {
     return PLAN(option)
   }
   
-  func f_expr(_ plan: PLAN, _ entry: inout FTSEntry) -> Bool {
+  func f_expr(_ plan: PLAN, _ entry: inout FTSEntry) async -> Bool {
     var state = false
     
     if case let .p_data(pp, _) = plan.p_un {
       for p in pp {
-        state = p.execute(&entry)
+        state = await p.execute(&entry)
         if !state { break }
       }
       return state
@@ -1465,12 +1453,12 @@ extension find {
     return PLAN(OPTION("**and**", c_simple, nil, 0))
   }
   
-  func f_not(_ plan: PLAN, _ entry: inout FTSEntry) -> Bool {
+  func f_not(_ plan: PLAN, _ entry: inout FTSEntry) async -> Bool {
     var state = false
     
     if case let .p_data(pp, _) = plan.p_un {
       for p in pp {
-        state = p.execute(&entry)
+        state = await p.execute(&entry)
         if !state { break }
       }
       return !state
@@ -1478,12 +1466,12 @@ extension find {
     fatalError("badly formed plan")
   }
   
-  func f_or(_ plan: PLAN, _ entry: inout FTSEntry) -> Bool {
+  func f_or(_ plan: PLAN, _ entry: inout FTSEntry) async -> Bool {
     var state = false
     
     if case let .p_data(pp, qq) = plan.p_un {
       for p in pp {
-        state = p.execute(&entry)
+        state = await p.execute(&entry)
         if !state { break }
       }
       
@@ -1492,7 +1480,7 @@ extension find {
       }
       
       for q in qq {
-        state = q.execute(&entry)
+        state = await q.execute(&entry)
         if !state { break }
       }
       return state
@@ -1504,8 +1492,8 @@ extension find {
     return false
   }
   
-  func f_quit(_ plan: PLAN, _ entry: inout FTSEntry) -> Bool {
-    finish_execplus()
+  func f_quit(_ plan: PLAN, _ entry: inout FTSEntry) async -> Bool {
+    await finish_execplus()
     flushOut()
     exit(exitstatus)
   }
