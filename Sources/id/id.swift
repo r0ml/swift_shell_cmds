@@ -442,7 +442,7 @@ import CMigration
     if let pw = getPasswd(for: u) {
       return pw
     }
-    if let number = unsignedNumber(u), let pw = getPasswd(of: Int(UInt32(truncatingIfNeeded: number))) {
+    if let number = parseUnsignedDecimal(u), let pw = getPasswd(of: Int(UInt32(truncatingIfNeeded: number))) {
       return pw
     }
     throw CmdErr(1, "\(u): no such user")
@@ -459,21 +459,6 @@ import CMigration
     }
     // the ids are printed as signed numbers, so an id such as "nobody" (-2) shows up as -2
     print("\(pw.name):\(pw.password):\(Int32(truncatingIfNeeded: pw.userId)):\(Int32(truncatingIfNeeded: pw.groupId)):\(pw.loginClass):\(pw.passwordChangeTime):\(pw.expiration):\(pw.fullname):\(pw.home):\(pw.shell)")
-  }
-  
-  /// Parses `s` the way strtoul(3) does with base 10 when the whole string has to be consumed: optional leading
-  /// white space, an optional sign (a minus sign negates modulo 2^64), then digits.  A number too big for a
-  /// UInt is the largest UInt.
-  func unsignedNumber(_ s: String) -> UInt? {
-    var rest = Substring(s).drop { $0 == " " || ("\t"..."\r").contains($0) }
-    var negative = false
-    if let first = rest.first, first == "+" || first == "-" {
-      negative = first == "-"
-      rest = rest.dropFirst()
-    }
-    guard !rest.isEmpty, rest.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
-    let magnitude = UInt(rest) ?? UInt.max
-    return negative ? 0 &- magnitude : magnitude
   }
   
   var usage : String { get {

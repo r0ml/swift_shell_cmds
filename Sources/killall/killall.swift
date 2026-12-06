@@ -33,13 +33,11 @@
 
 import CMigration
 
-import Darwin
-
 
 @main final class killall : ShellCommand {
 
   /// The names the system gives the signals, indexed by signal number (index 0 is "Signal 0").
-  let signames : [String]
+  let signames = Signal.names
   let OPTIONS = "c:dej:Ilmqst:u:vz"
 
   struct CommandOptions {
@@ -54,26 +52,13 @@ import Darwin
     var Iflag = false
     var mflag = false
     var zflag = false
-    var sig = SIGTERM
+    var sig = Signal.terminate.number
     /// -l has already written the list of signals
     var justPrint = false
     var args = [String]()
   }
 
   var options : CommandOptions!
-
-  required init() {
-    signames = Self.systemSignalNames()
-  }
-
-  static func systemSignalNames() -> [String] {
-    withUnsafePointer(to: sys_signame) { p in
-      let k = MemoryLayout.size(ofValue: sys_signame) / MemoryLayout<UnsafePointer<CChar>>.size
-      return p.withMemoryRebound(to: UnsafePointer<CChar>.self, capacity: k) { pp in
-        (0..<k).map { String(cString: pp[$0]) }
-      }
-    }
-  }
 
   var usage : String { """
     usage: killall [-delmsqvz] [-help] [-I]
@@ -88,10 +73,10 @@ import Darwin
     var fp = fpx
     var output = ""
     var offset = 0
-    for n in 1..<Int(NSIG) {
+    for n in 1..<Signal.count {
       output += signames[n] + " "
       offset += signames[n].utf8.count + 1
-      if offset >= 75 && n < Int(NSIG) - 1 {
+      if offset >= 75 && n < Signal.count - 1 {
         output += "\n"
         offset = 0
       }
@@ -124,7 +109,7 @@ import Darwin
         bare = bare.dropFirst(3)
       }
       let wanted = bare.lowercased()
-      if let n = (1..<Int(NSIG)).first(where: { signames[$0] == wanted }) {
+      if let n = (1..<Signal.count).first(where: { signames[$0] == wanted }) {
         return Int32(n)
       }
       // a letter that getopt knows is left to it (so -sq is two options); any other letter is a bad signal
@@ -138,7 +123,7 @@ import Darwin
       }
       // strtol saturates, and the result is then truncated to an int
       let sig = Int32(truncatingIfNeeded: Int(name) ?? Int.max)
-      if sig < 0 || sig >= NSIG {
+      if sig < 0 || Int(sig) >= Signal.count {
         nosig(name)
       }
       return sig
@@ -214,67 +199,45 @@ import Darwin
 
   // MARK: processes
 
-  /// The processes selected by the sysctl `mib`.
-  func processList(_ mib: inout [Int32]) -> [kinfo_proc] {
-    var size = 0
-    repeat {
-      if sysctl(&mib, UInt32(mib.count), nil, &size, nil, 0) == -1 {
-        err(1, "could not sysctl(KERN_PROC)")
-      }
-      if size == 0 {
-        errx(1, "could not get size from sysctl(KERN_PROC)")
-      }
-      // processes can appear between the two calls
-      size += size / 10
-      var st: Int32 = 0
-      var count = 0
-      let procs = [kinfo_proc](unsafeUninitializedCapacity: size / MemoryLayout<kinfo_proc>.stride + 1) { buf, n in
-        var bytes = buf.count * MemoryLayout<kinfo_proc>.stride
-        st = sysctl(&mib, UInt32(mib.count), buf.baseAddress, &bytes, nil, 0)
-        count = st == -1 ? 0 : bytes / MemoryLayout<kinfo_proc>.stride
-        n = count
-      }
-      if st == -1 {
-        if errno == ENOMEM {
-          continue
-        }
-        err(1, "could not sysctl(KERN_PROC)")
-      }
-      return procs
-    } while true
-  }
-
-  /// The name of the program a process is running: the last component of the path it was executed with.
-  func commandName(of pid: pid_t, scratch: inout [UInt8]) -> String? {
-    var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
-    var size = scratch.count
-    let st = scratch.withUnsafeMutableBytes { sysctl(&mib, 3, $0.baseAddress, &size, nil, 0) }
-    if st == -1 || size <= MemoryLayout<Int32>.size {
-      return nil
-    }
-    let path = scratch[MemoryLayout<Int32>.size..<size].prefix { $0 != 0 }
-    let name = path[(path.lastIndex(of: UInt8(ascii: "/")).map { $0 + 1 } ?? path.startIndex)...]
-    return String(decoding: name, as: UTF8.self)
-  }
+  /// The patterns that have been compiled (nil for one that didn't compile).
+  var compiled = [String: POSIXRegex?]()
 
   /// Whether `name` matches the regular expression `pattern`.  A pattern that doesn't compile can't match.
   func regexMatches(_ pattern: String, _ name: String) -> Bool? {
-    var rgx = regex_t()
-    if regcomp(&rgx, pattern, REG_EXTENDED | REG_NOSUB) != 0 {
-      return nil
+    if compiled[pattern] == nil {
+      compiled[pattern] = .some(try? POSIXRegex(Array(pattern.utf8), extended: true))
     }
-    defer { regfree(&rgx) }
-    var pmatch = regmatch_t()
-    pmatch.rm_so = 0
-    pmatch.rm_eo = regoff_t(name.utf8.count)
-    return regexec(&rgx, name, 0, &pmatch, REG_STARTEND) == 0
+    guard let regex = compiled[pattern]! else { return nil }
+    return regex.firstMatch(in: Array(name.utf8)) != nil
+  }
+
+  /// Standard output.  It is buffered here rather than by the C library, so it has to be flushed before anything
+  /// else is written to the terminal (a prompt is read from it; warnings) and before exiting.
+  var out = FileStream(FileDescriptor.standardOutput)
+
+  /// Writes `text` and `terminator` to standard output.
+  func emit(_ text: String, terminator: String = "\n") {
+    do {
+      try out.write(Array(text.utf8) + Array(terminator.utf8))
+    } catch {
+      errx(1, "stdout: \(POSIXErrno(error.code).description)")
+    }
+  }
+
+  /// Writes out whatever is waiting in the buffer for standard output.
+  func flushOut() {
+    do {
+      try out.flush()
+    } catch {
+      errx(1, "stdout: \(POSIXErrno(error.code).description)")
+    }
   }
 
   func runCommand() throws(CmdErr) {
     var opts = options!
     if opts.justPrint { return }
 
-    var tdev: dev_t = 0
+    var tdev = DeviceID(0)
     if let tty = opts.tty {
       let buf: String
       if tty.hasPrefix("/dev/") {
@@ -284,92 +247,93 @@ import Darwin
       } else {
         buf = "/dev/tty" + tty
       }
-      var sb = stat()
-      if stat(buf, &sb) < 0 {
-        err(1, "stat(\(buf))")
+      let sb: Stat
+      do {
+        sb = try FilePath(buf).stat(followTargetSymlink: true)
+      } catch {
+        warnc(error.rawValue, "stat(\(buf))")
+        exit(1)
       }
-      if (sb.st_mode & S_IFMT) != S_IFCHR {
+      if sb.type != .characterSpecial {
         errx(1, "\(buf): not a character device")
       }
-      tdev = sb.st_rdev
+      tdev = sb.specialDeviceID
       if opts.dflag {
-        print("ttydev:0x" + String(UInt32(bitPattern: tdev), radix: 16))
+        emit("ttydev:0x" + String(UInt32(bitPattern: tdev.rawValue), radix: 16))
       }
     }
 
-    var uid: uid_t
+    var uid: UserID
     if let user = opts.user {
       // a number is a uid, anything else is a user name
-      var end: UnsafeMutablePointer<CChar>? = nil
-      uid = user.withCString { p in
-        let v = strtoul(p, &end, 10)
-        return uid_t(truncatingIfNeeded: v)
-      }
-      let wholeNumber = !user.isEmpty && end?.pointee == 0
-      if !wholeNumber {
+      if let number = parseUnsignedDecimal(user) {
+        uid = UserID(UInt32(truncatingIfNeeded: number))
+      } else {
         guard let pw = getPasswd(for: user) else {
           throw CmdErr(1, "user \(user) does not exist")
         }
-        uid = uid_t(truncatingIfNeeded: pw.userId)
+        uid = UserID(UInt32(truncatingIfNeeded: pw.userId))
         if opts.dflag {
-          print("uid:\(Int32(bitPattern: uid))")
+          emit("uid:\(Int32(bitPattern: uid.rawValue))")
         }
       }
     } else {
-      uid = getuid()
-      if uid != 0 {
-        if let pw = getPasswd(of: Int(uid)) {
+      uid = UserID(UInt32(truncatingIfNeeded: userId))
+      if uid.rawValue != 0 {
+        if let pw = getPasswd(of: Int(uid.rawValue)) {
           opts.user = pw.name
         }
         if opts.dflag {
-          print("uid:\(Int32(bitPattern: uid))")
+          emit("uid:\(Int32(bitPattern: uid.rawValue))")
         }
       }
     }
 
-    var mib: [Int32]
+    let selection: ProcessSelection
     if opts.user != nil {
-      mib = [CTL_KERN, KERN_PROC, opts.eflag ? KERN_PROC_UID : KERN_PROC_RUID, Int32(bitPattern: uid)]
+      selection = opts.eflag ? .effectiveUser(uid) : .realUser(uid)
     } else if opts.tty != nil {
-      mib = [CTL_KERN, KERN_PROC, KERN_PROC_TTY, tdev]
+      selection = .terminal(tdev)
     } else {
-      mib = [CTL_KERN, KERN_PROC, KERN_PROC_ALL]
+      selection = .all
     }
 
-    let procs = processList(&mib)
+    let procs: [ProcessEntry]
+    do {
+      procs = try listProcesses(selection)
+    } catch {
+      flushOut()
+      if error.code == 0 {
+        errx(1, "could not get size from sysctl(KERN_PROC)")
+      }
+      warnc(error.code, "could not sysctl(KERN_PROC)")
+      exit(1)
+    }
     if opts.dflag {
-      print("nprocs \(procs.count)")
+      emit("nprocs \(procs.count)")
     }
 
-    var argmaxMib: [Int32] = [CTL_KERN, KERN_ARGMAX]
-    var argmax: Int32 = 0
-    var argmaxSize = MemoryLayout<Int32>.size
-    if sysctl(&argmaxMib, 2, &argmax, &argmaxSize, nil, 0) == -1 {
-      argmax = 0
-    }
-    var scratch = [UInt8](repeating: 0, count: Int(argmax))
-
-    let mypid = getpid()
+    let mypid = processId
     var errors: Int32 = 0
     var killed = 0
     let sig = opts.sig
 
     for proc in procs {
-      if Int32(proc.kp_proc.p_stat) == SZOMB && !opts.zflag {
+      if proc.isZombie && !opts.zflag {
         continue
       }
-      let thispid = proc.kp_proc.p_pid
-      guard let thiscmd = commandName(of: thispid, scratch: &scratch) else {
+      let thispid = proc.id
+      guard let thiscmd = proc.executableName else {
         continue
       }
-      let thistdev = proc.kp_eproc.e_tdev
+      let thistdev = proc.terminal.rawValue
 
       if thispid == mypid {
         continue
       }
 
       var matched = true
-      if opts.tty != nil && thistdev != tdev {
+      if opts.tty != nil && thistdev != tdev.rawValue {
         matched = false
       }
       if let cmd = opts.cmd {
@@ -411,14 +375,11 @@ import Darwin
       }
 
       if matched && opts.Iflag {
-        print("Send signal \(sig) to \(thiscmd) (pid \(thispid))? ", terminator: "")
-        fflush(stdout)
-        var ch = getchar()
-        let first = ch
-        while ch != 10 && ch != EOF {
-          ch = getchar()
-        }
-        if first != Int32(UInt8(ascii: "y")) && first != Int32(UInt8(ascii: "Y")) {
+        emit("Send signal \(sig) to \(thiscmd) (pid \(thispid))? ", terminator: "")
+        flushOut()
+        // only the first character of the answer counts; the rest of the line is read and ignored
+        if let first = readLine()?.first, first == "y" || first == "Y" {
+        } else {
           matched = false
         }
       }
@@ -427,21 +388,25 @@ import Darwin
       }
 
       if opts.dflag {
-        print("sig:\(sig), cmd:\(thiscmd), pid:\(thispid), dev:0x" + String(UInt64(bitPattern: Int64(thistdev)), radix: 16))
+        emit("sig:\(sig), cmd:\(thiscmd), pid:\(thispid), dev:0x" + String(UInt64(bitPattern: Int64(thistdev)), radix: 16))
       }
       if opts.vflag || opts.sflag {
-        print("kill -\(signames[Int(sig)]) \(thispid)")
+        emit("kill -\(signames[Int(sig)]) \(thispid)")
       }
 
       killed += 1
       if !opts.dflag && !opts.sflag {
-        if kill(thispid, sig) < 0 {
-          warn("warning: kill -\(signames[Int(sig)]) \(thispid)")
+        do {
+          try Signal(sig).send(to: thispid)
+        } catch {
+          flushOut()
+          warnc(error.code, "warning: kill -\(signames[Int(sig)]) \(thispid)")
           errors = 1
         }
       }
     }
 
+    flushOut()
     if killed == 0 {
       if !opts.qflag {
         var se = FileDescriptor.standardError
@@ -454,8 +419,8 @@ import Darwin
 
   /// strncmp(a, b, MAXCOMLEN) == 0
   func sameFirst16(_ a: String, _ b: String) -> Bool {
-    var x = a.utf8.prefix(Int(MAXCOMLEN)).makeIterator()
-    var y = b.utf8.prefix(Int(MAXCOMLEN)).makeIterator()
+    var x = a.utf8.prefix(16).makeIterator()
+    var y = b.utf8.prefix(16).makeIterator()
     while true {
       let p = x.next(), q = y.next()
       if p != q { return false }

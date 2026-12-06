@@ -35,18 +35,12 @@
 
 import CMigration
 
-import Darwin
-
 @main final class killCommand : ShellCommand {
-  #if os(macOS) || os(iOS) || os(visionOS) || os(tvOS) || os(watchOS)
-  let sys_nsig = NSIG
-  #endif
+  /// The number of signals (valid numbers are 1 up to, but not including, this).
+  let sys_nsig = Int32(Signal.count)
 
-  var signames : [String] = []
-
-  required init() {
-    signames = swiftify_signames()
-  }
+  /// The names the system gives the signals, indexed by signal number.
+  let signames = Signal.names
 
   enum Action {
     /// -l: the names of all the signals
@@ -75,7 +69,7 @@ import Darwin
     var args = Array(CommandLine.arguments.dropFirst())
     guard !args.isEmpty else { throw CmdErr(2) }
 
-    var numsig = SIGTERM
+    var numsig = Signal.terminate.number
 
     if args[0] == "-l" {
       args.removeFirst()
@@ -156,8 +150,10 @@ import Darwin
       for arg in pids {
         // a bad operand ends the run at once, after the earlier ones were signalled
         guard let pid = parsePid(arg) else { errx(2, "illegal process id: \(arg)") }
-        if kill(pid, numsig) == -1 {
-          warn(arg)
+        do {
+          try Signal(numsig).send(to: pid)
+        } catch {
+          warnc(error.code, arg)
           errors = 1
         }
       }
@@ -177,7 +173,7 @@ import Darwin
   }
 
   /// Accepts what strtol(3) does for base 10 (leading white space, a sign, digits) and that the value fits in a pid_t.
-  func parsePid(_ s: String) -> pid_t? {
+  func parsePid(_ s: String) -> Int32? {
     var u = Substring(s).utf8.drop { $0 == 0x20 || ($0 >= 0x09 && $0 <= 0x0d) }
     var negative = false
     if let c = u.first, c == 0x2b || c == 0x2d {
@@ -186,22 +182,7 @@ import Darwin
     }
     guard !u.isEmpty, u.allSatisfy(isASCIIDigit) else { return nil }
     guard let magnitude = Int(String(Substring(u))) else { return nil }
-    return pid_t(exactly: negative ? -magnitude : magnitude)
-  }
-
-  func swiftify_signames() -> [String] {
-    return withUnsafePointer(to: sys_signame) { p in
-      let j = MemoryLayout.size(ofValue: sys_signame)
-      let k = j / MemoryLayout<UnsafePointer<CChar>>.size
-      let ss = p.withMemoryRebound(to: UnsafePointer<CChar>.self, capacity: k) { pp in
-        var kk = [String]()
-        for i in 0..<k {
-          kk.append(String(cString: pp[i]))
-        }
-        return kk
-      }
-      return ss
-    }
+    return Int32(exactly: negative ? -magnitude : magnitude)
   }
 
   func print_signum(_ numsig: Int32) {
