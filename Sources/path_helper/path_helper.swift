@@ -26,8 +26,6 @@
 
 import CMigration
 
-import Darwin
-
 @main final class path_helper : ShellCommand {
   enum Style {
     case csh
@@ -46,10 +44,10 @@ import Darwin
 
   static let colon = UInt8(ascii: ":")
 
-  /// The bytes of an environment variable (a path need not be valid UTF-8).
+  /// The bytes of an environment variable.  (A byte sequence that isn't valid UTF-8 is read as U+FFFD, since the
+  /// environment is read as text; no directory on a macOS volume can have such a name.)
   func environmentBytes(_ name: String) -> [UInt8]? {
-    guard let value = getenv(name) else { return nil }
-    return Array(UnsafeBufferPointer(start: UnsafeRawPointer(value).assumingMemoryBound(to: UInt8.self), count: strlen(value)))
+    Environment[name].map { Array($0.utf8) }
   }
 
   /// Adds `segment` to the end of the colon-separated `path`, unless it already has it as one of its elements.
@@ -82,20 +80,6 @@ import Darwin
     return segment
   }
 
-  /// All of what is in a file.
-  func contents(of path: String) throws -> [UInt8] {
-    let f = try FileDescriptor.open(path, .readOnly)
-    defer { try? f.close() }
-    var all = [UInt8]()
-    var buffer = [UInt8](repeating: 0, count: 65536)
-    while true {
-      let n = try buffer.withUnsafeMutableBytes { try f.read(into: $0) }
-      if n == 0 { break }
-      all.append(contentsOf: buffer[0..<n])
-    }
-    return all
-  }
-
   // Construct a path variable, starting with the contents
   // of the given environment variable, adding the contents
   // of the default file and files in the path directory.
@@ -118,7 +102,7 @@ import Darwin
           }
         } else {
           do {
-            let bytes = try contents(of: ent.accpath)
+            let bytes = try FilePath(ent.accpath).readAllBytes()
             // a last line needs no newline
             var lines = bytes.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
             if lines.last?.isEmpty == true {
@@ -128,7 +112,7 @@ import Darwin
               append_path_segment(path: &result, segment: read_segment(line: line))
             }
           } catch {
-            warn(ent.accpath)
+            warnc((error as? Errno)?.rawValue ?? (error as? POSIXErrno)?.code ?? Errno.ioError.rawValue, ent.accpath)
             continue
           }
         }
@@ -181,7 +165,7 @@ import Darwin
     var manpath: [UInt8]?
 
     // only adjust manpath if already set
-    if getenv("MANPATH") != nil {
+    if Environment["MANPATH"] != nil {
       manpath = try construct_path("MANPATH", "/etc/manpaths", "/etc/manpaths.d")
     }
 
@@ -199,7 +183,8 @@ import Darwin
         out += bytes("MANPATH=\"") + manpath + bytes(":\"; export MANPATH;\n")
       }
     }
-    out.withUnsafeBufferPointer { _ = fwrite($0.baseAddress, 1, $0.count, stdout) }
+    // nothing else is written to standard output, so this goes straight out
+    _ = try? FileDescriptor.standardOutput.writeAll(out)
   }
 }
 
