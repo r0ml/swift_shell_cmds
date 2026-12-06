@@ -6,7 +6,8 @@ import Darwin
 
 /// Each test runs the system's own id (or groups, or whoami) with the same arguments and expects the
 /// same output and exit status, so the expected results are always those of the machine and user running
-/// the tests.  (The -A option, whose output depends on privileges and the audit session, is not covered.)
+/// the tests.  (The -A option shows the audit session, so it only matches when both commands are started from
+/// the same session, as they are here.)
 @Suite("id tests") final class idTest : ShellTest {
   let cmd = "id"
   let suiteBundle = "shell_cmds_idTest"
@@ -45,6 +46,11 @@ import Darwin
     } else {
       try await run(status: Int(expected.code), output: expected.data, error: /usage: id|no such user|illegal option/, args: args)
     }
+  }
+
+  @Test func auditSessionMatchesSystemId() async throws {
+    let expected = try await system("id", ["-A"])
+    try await run(status: Int(expected.code), output: expected.data, args: "-A")
   }
 
   @Test func usageText() async throws {

@@ -35,8 +35,6 @@
 
 import CMigration
 
-import Darwin
-
 
 @main final class idCommand : ShellCommand {
 
@@ -298,30 +296,12 @@ import Darwin
       gid = groupId
     }
     
-    let ngroups_max = Sysconf.scNgroupsMax + 1
-
     var groups : [Int]?
     if (ugg && pw != nil) {
-      groups = groupList(name: pw!.name, gid: pw!.groupId)
+      groups = getGroupList(for: pw!.name, baseGroup: pw!.groupId)
     }
     else {
-      // ngroups = getgroups(Int32(ngroups_max), groups);
-      
-      groups = withUnsafeTemporaryAllocation(of: gid_t.self, capacity: ngroups_max) { p in
-        let ngroups = getgroups(Int32(ngroups_max), p.baseAddress!)
-        
-        var res = Array(repeating: 0, count: Int(ngroups))
-        for i in 0..<res.count {
-          res[i]=Int(p[i])
-        }
-        return res
-      }
-      
-      
-      
-      
-      
-      
+      groups = getGroups()
     }
     
     guard let groups else {
@@ -380,37 +360,28 @@ import Darwin
   }
   
   func auditid() {
-
-    var ainfo_addr = auditinfo_addr_t()
-    /* Keeps the diff looking somewhat sane, always 1 for Apple. */
-    let extended = true
-
-    if (getaudit_addr(&ainfo_addr, Int32(MemoryLayout.size(ofValue:ainfo_addr))) < 0) {
-      err(1, "getaudit_addr");
+    let info: AuditInfo
+    do {
+      info = try getAuditInfo()
+    } catch {
+      err(1, "getaudit_addr")
     }
 
-    if extended {
-      print("""
-auid=%d
-mask.success=0x%08x
-mask.failure=0x%08x
-asid=%d
-termid_addr.port=0x%08jx
-termid_addr.addr[0]=0x%08x
-termid_addr.addr[1]=0x%08x
-termid_addr.addr[2]=0x%08x
-termid_addr.addr[3]=0x%08x
-""".cFormat(
-  ainfo_addr.ai_auid, ainfo_addr.ai_mask.am_success,
-                   ainfo_addr.ai_mask.am_failure, ainfo_addr.ai_asid,
-                   UInt(ainfo_addr.ai_termid.at_port),
-                   ainfo_addr.ai_termid.at_addr.0,
-                   ainfo_addr.ai_termid.at_addr.1,
-                   ainfo_addr.ai_termid.at_addr.2,
-                   ainfo_addr.ai_termid.at_addr.3))
-      print("flags=0x%llx".cFormat(ainfo_addr.ai_flags))
-    } else {
+    /// Eight hex digits, zero padded
+    func hex8<T: BinaryInteger>(_ v: T) -> String {
+      let digits = String(v, radix: 16)
+      return "0x" + String(repeating: "0", count: max(0, 8 - digits.count)) + digits
     }
+
+    print("auid=\(info.auid)")
+    print("mask.success=\(hex8(info.successMask))")
+    print("mask.failure=\(hex8(info.failureMask))")
+    print("asid=\(info.sessionID)")
+    print("termid_addr.port=\(hex8(UInt32(bitPattern: info.terminalPort)))")
+    for (i, word) in info.terminalAddress.enumerated() {
+      print("termid_addr.addr[\(i)]=\(hex8(word))")
+    }
+    print("flags=0x\(String(info.flags, radix: 16))")
   }
 
   func fullname(_ pwx : Passwd?) throws(CmdErr) {
@@ -434,21 +405,9 @@ termid_addr.addr[3]=0x%08x
 
     if let pw {
 
-      groups = groupList(name: pw.name, gid: pw.groupId)
+      groups = getGroupList(for: pw.name, baseGroup: pw.groupId)
     } else {
-      let ngroups_max = Sysconf.scNgroupsMax + 1
-      //        if ((groups = malloc(sizeof(gid_t) * (ngroups_max))) == NULL)
-      //            err(1, "malloc");
-      groups = withUnsafeTemporaryAllocation(of: gid_t.self, capacity: ngroups_max) { p in
-        let ngroups = getgroups(Int32(ngroups_max), p.baseAddress!);
-        
-        var res = Array(repeating: 0, count: Int(ngroups))
-        for i in 0..<res.count {
-          res[i]=Int(p[i])
-        }
-        return res
-        
-      }
+      groups = getGroups()
     }
     var lastid : Int? = nil
     var first = true
@@ -483,13 +442,7 @@ termid_addr.addr[3]=0x%08x
     if let pw = getPasswd(for: u) {
       return pw
     }
-    // like strtoul(3): a leading space or sign is allowed, and the number is cut down to the size of a uid_t
-    let number: UInt? = u.isEmpty ? nil : u.withCString { cs in
-      var end: UnsafeMutablePointer<CChar>? = nil
-      let v = strtoul(cs, &end, 10)
-      return (end?.pointee == 0) ? v : nil
-    }
-    if let number, let pw = getPasswd(of: Int(UInt32(truncatingIfNeeded: number))) {
+    if let number = unsignedNumber(u), let pw = getPasswd(of: Int(UInt32(truncatingIfNeeded: number))) {
       return pw
     }
     throw CmdErr(1, "\(u): no such user")
@@ -500,32 +453,27 @@ termid_addr.addr[3]=0x%08x
     if pw == nil {
       pw = getPasswd(of: userId)
     }
-    guard let pw, let e = getpwnam(pw.name) else {
+    // like the original, look the user up again by name (the record found by number can differ from it)
+    guard let found = pw, let pw = getPasswd(for: found.name) else {
       throw CmdErr(1, "getpwuid")
     }
     // the ids are printed as signed numbers, so an id such as "nobody" (-2) shows up as -2
-    func field(_ p: UnsafeMutablePointer<CChar>?) -> String {
-      p.map { String(cString: $0) } ?? ""
-    }
-    let p = e.pointee
-    print("\(field(p.pw_name)):\(field(p.pw_passwd)):\(Int32(bitPattern: p.pw_uid)):\(Int32(bitPattern: p.pw_gid)):\(field(p.pw_class)):\(p.pw_change):\(p.pw_expire):\(field(p.pw_gecos)):\(field(p.pw_dir)):\(field(p.pw_shell))")
+    print("\(pw.name):\(pw.password):\(Int32(truncatingIfNeeded: pw.userId)):\(Int32(truncatingIfNeeded: pw.groupId)):\(pw.loginClass):\(pw.passwordChangeTime):\(pw.expiration):\(pw.fullname):\(pw.home):\(pw.shell)")
   }
   
-  /// The group ids of `name` (whose own group is `gid`), however many there are: the buffer grows until the
-  /// list fits.
-  func groupList(name: String, gid: Int) -> [Int] {
-    var capacity = 64
-    while true {
-      var buf = [Int32](repeating: 0, count: capacity)
-      var n = Int32(capacity)
-      if getgrouplist(name, Int32(truncatingIfNeeded: gid), &buf, &n) >= 0 {
-        return buf.prefix(Int(n)).map { Int(UInt32(bitPattern: $0)) }
-      }
-      if capacity >= 1 << 20 {
-        return []
-      }
-      capacity *= 2
+  /// Parses `s` the way strtoul(3) does with base 10 when the whole string has to be consumed: optional leading
+  /// white space, an optional sign (a minus sign negates modulo 2^64), then digits.  A number too big for a
+  /// UInt is the largest UInt.
+  func unsignedNumber(_ s: String) -> UInt? {
+    var rest = Substring(s).drop { $0 == " " || ("\t"..."\r").contains($0) }
+    var negative = false
+    if let first = rest.first, first == "+" || first == "-" {
+      negative = first == "-"
+      rest = rest.dropFirst()
     }
+    guard !rest.isEmpty, rest.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+    let magnitude = UInt(rest) ?? UInt.max
+    return negative ? 0 &- magnitude : magnitude
   }
   
   var usage : String { get {
