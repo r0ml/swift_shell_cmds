@@ -35,8 +35,6 @@
 
 import CMigration
 
-import Darwin
-
 @main final class mktemp : ShellCommand {
   let long_opts: [LongOption] = [
     .init("directory", .no_argument),
@@ -143,38 +141,22 @@ import Darwin
         opts.args.removeFirst()
       }
       
-      name!.withCString {
-        let k = UnsafeMutablePointer(mutating: $0)
-        if (opts.dflag) {
-          if mkdtemp(k) == nil {
-            ret = 1
-            if (!opts.qflag) {
-              warn("mkdtemp failed on \(name!)")
-            }
+      let created = createTemporary(name!, directory: opts.dflag)
+      switch created {
+      case .success(let path):
+        print(path)
+        if opts.uflag {
+          // -u: only the name is wanted, so the file or directory made to claim it is removed again
+          if opts.dflag {
+            try? FilePath(path).removeDirectory()
           } else {
-            print(name!)
-            if opts.uflag {
-              rmdir(name)
-            }
+            try? FilePath(path).removeFile()
           }
-        } else {
-          let fd = mkstemp(k)
-          if (fd < 0) {
- /*           let ee = errno
-            let ef = strerror(ee)
-            let g = String(cString: ef!)
-   */
-            ret = 1
-            if (!opts.qflag) {
-              warn("mkstemp failed on \(name!)")
-            }
-          } else {
-            close(fd)
-            if opts.uflag {
-              unlink($0)
-            }
-            print(name!)
-          }
+        }
+      case .failure(let failure):
+        ret = 1
+        if !opts.qflag {
+          warnc(failure.code, "\(opts.dflag ? "mkdtemp" : "mkstemp") failed on \(failure.name)")
         }
       }
       name = nil;
@@ -184,13 +166,55 @@ import Darwin
     }
   }
   
-  /// The per-user temporary directory (_CS_DARWIN_USER_TEMP_DIR), which ends with a slash.
-  func userTempDirectory() -> String? {
-    var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
-    if confstr(_CS_DARWIN_USER_TEMP_DIR, &buf, buf.count) == 0 {
-      return nil
+  /// Why a temporary file or directory couldn't be made, and the name of the last attempt.
+  struct CreationFailure: Error {
+    let code: Int32
+    let name: String
+  }
+
+  /// The characters that replace the trailing X's of a template, the same ones mkstemp(3) uses.
+  static let nameCharacters = Array("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+
+  /// Makes a file (mode 0600) or directory (mode 0700) named by `template`, as mkstemp(3) and mkdtemp(3) do: the
+  /// trailing X's are replaced with random characters and the result is created, trying other names until one of
+  /// them doesn't exist yet.  A template without trailing X's is the name itself.  Returns the name that was made.
+  func createTemporary(_ template: String, directory: Bool) -> Result<String, CreationFailure> {
+    if template.isEmpty {
+      return .failure(CreationFailure(code: Errno.invalidArgument.rawValue, name: template))
     }
-    return String(cString: buf)
+    var stem = Substring(template)
+    var slots = 0
+    while stem.last == "X" {
+      stem = stem.dropLast()
+      slots += 1
+    }
+    // with slots to vary there are many names to try; without, the one name either can be made or can't
+    let attempts = slots == 0 ? 1 : 1000
+    var name = template
+    for _ in 0..<attempts {
+      name = String(stem) + String((0..<slots).map { _ in Self.nameCharacters.randomElement()! })
+      do {
+        if directory {
+          try FilePath(name).makeDirectory(FilePermissions(rawValue: 0o700))
+        } else {
+          try FileDescriptor.open(FilePath(name), .readWrite, options: [.create, .exclusiveCreate],
+                                  permissions: FilePermissions(rawValue: 0o600)).close()
+        }
+        return .success(name)
+      } catch let error as POSIXErrno {
+        if error.code != Errno.fileExists.rawValue { return .failure(CreationFailure(code: error.code, name: name)) }
+      } catch let error as Errno {
+        if error != .fileExists { return .failure(CreationFailure(code: error.rawValue, name: name)) }
+      } catch {
+        return .failure(CreationFailure(code: Errno.ioError.rawValue, name: name))
+      }
+    }
+    return .failure(CreationFailure(code: Errno.fileExists.rawValue, name: name))
+  }
+
+  /// The per-user temporary directory, which ends with a slash.
+  func userTempDirectory() -> String? {
+    userTemporaryDirectory
   }
 
   var usage = """
