@@ -39,14 +39,12 @@
 
 import CMigration
 
-import Darwin
-
-/// A port of the printf utility: the format is processed as bytes (arguments needn't be valid UTF-8), and each
+/// A port of the printf utility: the format is processed as bytes, and each
 /// conversion is handed to the C library's formatting, which is what makes the results match the system's.
 @main final class printf : ShellCommand {
 
   struct CommandOptions {
-    /// the format followed by its arguments, as the raw bytes that were passed
+    /// the format followed by its arguments, as UTF-8 bytes
     var args : [[UInt8]] = []
   }
 
@@ -78,17 +76,12 @@ import Darwin
       throw CmdErr(1)
     }
 
-    // the arguments as they were passed, which need not be text: they are the last ones on the command line
+    // the format and its arguments are the last ones on the command line
     let count = go.remaining.count
     if count < 1 {
       throw CmdErr(1)
     }
-    let all = CommandLine.argc
-    for i in (Int(all) - count)..<Int(all) {
-      if let p = CommandLine.unsafeArgv[i] {
-        opts.args.append(Array(UnsafeBufferPointer(start: UnsafeRawPointer(p).assumingMemoryBound(to: UInt8.self), count: strlen(p))))
-      }
-    }
+    opts.args = CommandLine.arguments.suffix(count).map { Array($0.utf8) }
     return opts
   }
 
@@ -186,7 +179,7 @@ import Darwin
   }
 
   func flush() {
-    output.withUnsafeBufferPointer { _ = fwrite($0.baseAddress, 1, $0.count, stdout) }
+    _ = try? FileDescriptor.standardOutput.writeAll(output)
     output.removeAll(keepingCapacity: true)
   }
 
@@ -212,20 +205,16 @@ import Darwin
     return Int32(first)
   }
 
+  /// Writes "printf: message" to standard error.  Messages are text: an argument that isn't valid UTF-8 is shown
+  /// with replacement characters.
   func warn(_ message: String) {
-    warn(Array(message.utf8))
+    flush()
+    warnx(message)
   }
 
-  /// Writes "printf: message" to standard error.  The message is bytes (it may hold an argument that isn't text),
-  /// and it is the C library that shows the characters that can't be seen, as the system utility does.
-  func warn(_ message: [UInt8]) {
-    flush()
-    fflush(stdout)
-    let text = UnsafeMutablePointer<CChar>.allocate(capacity: message.count + 1)
-    defer { text.deallocate() }
-    for (i, b) in message.enumerated() { text[i] = CChar(bitPattern: b) }
-    text[message.count] = 0
-    withVaList([text]) { vwarnx("%s", $0) }
+  /// An argument (or format character) as text for a message.
+  func shown(_ bytes: [UInt8]) -> String {
+    String(decoding: bytes, as: UTF8.self)
   }
 
   /// Reports what is wrong with a conversion that left something over, or was out of range.  Returns false if
@@ -233,11 +222,11 @@ import Darwin
   @discardableResult
   func checkConversion(_ text: [UInt8], _ consumed: Int, _ erange: Bool) -> Bool {
     if consumed == 0 {
-      warn(text + Array(": expected numeric value".utf8))
+      warn("\(shown(text)): expected numeric value")
     } else if consumed < text.count {
-      warn(text + Array(": not completely converted".utf8))
+      warn("\(shown(text)): not completely converted")
     } else if erange {
-      warn(text + Array(": \(String(cString: strerror(ERANGE)))".utf8))
+      warn("\(shown(text)): \(Errno.outOfRange.description)")
     } else {
       return true
     }
@@ -245,21 +234,15 @@ import Darwin
     return false
   }
 
-  /// The character after the quote in `'x` or `"x`, as a number (decoded according to the locale).
+  /// The character after the quote in `'x` or `"x`, as a number (decoded as UTF-8).
   func asciicode(_ a: [UInt8]) -> Int {
-    var wch: wchar_t = 0
-    var state = mbstate_t()
-    let rest = Array(a.dropFirst()) + [0]
-    let n = rest.withUnsafeBufferPointer { p in
-      p.baseAddress!.withMemoryRebound(to: CChar.self, capacity: p.count) { mbrtowc(&wch, $0, Int(MB_LEN_MAX), &state) }
-    }
-    switch n {
-    case -1, -2:       // (size_t)-1 and (size_t)-2: not a character
-      return Int(a.count > 1 ? a[1] : 0)
-    case 0:
-      return 0
-    default:
-      return Int(wch)
+    let rest = a.dropFirst()
+    guard let first = rest.first else { return 0 }
+    var it = rest.makeIterator()
+    var decoder = UTF8()
+    switch decoder.decode(&it) {
+    case .scalarValue(let s): return Int(s.value)
+    default: return Int(first)     // not a character: the byte itself
     }
   }
 
@@ -270,58 +253,25 @@ import Darwin
   func getintmax() -> Int {
     guard let a = nextArgument() else { return 0 }
     if quoted(a) { return asciicode(a) }
-    var value = 0
-    var consumed = 0
-    var erange = false
-    (a + [0]).withUnsafeBufferPointer { p in
-      p.baseAddress!.withMemoryRebound(to: CChar.self, capacity: p.count) { s in
-        var end: UnsafeMutablePointer<CChar>? = nil
-        errno = 0
-        value = Int(strtoimax(s, &end, 0))
-        erange = errno == ERANGE
-        consumed = end.map { $0 - UnsafeMutablePointer(mutating: s) } ?? 0
-      }
-    }
-    checkConversion(a, consumed, erange)
-    return value
+    let r = scanSigned(a)
+    checkConversion(a, r.consumed, r.outOfRange)
+    return r.value
   }
 
   func getuintmax() -> UInt {
     guard let a = nextArgument() else { return 0 }
     if quoted(a) { return UInt(asciicode(a)) }
-    var value: UInt = 0
-    var consumed = 0
-    var erange = false
-    (a + [0]).withUnsafeBufferPointer { p in
-      p.baseAddress!.withMemoryRebound(to: CChar.self, capacity: p.count) { s in
-        var end: UnsafeMutablePointer<CChar>? = nil
-        errno = 0
-        value = UInt(strtoumax(s, &end, 0))
-        erange = errno == ERANGE
-        consumed = end.map { $0 - UnsafeMutablePointer(mutating: s) } ?? 0
-      }
-    }
-    checkConversion(a, consumed, erange)
-    return value
+    let r = scanUnsigned(a)
+    checkConversion(a, r.consumed, r.outOfRange)
+    return r.value
   }
 
   func getfloating() -> Double {
     guard let a = nextArgument() else { return 0 }
     if quoted(a) { return Double(asciicode(a)) }
-    var value = 0.0
-    var consumed = 0
-    var erange = false
-    (a + [0]).withUnsafeBufferPointer { p in
-      p.baseAddress!.withMemoryRebound(to: CChar.self, capacity: p.count) { s in
-        var end: UnsafeMutablePointer<CChar>? = nil
-        errno = 0
-        value = strtod(s, &end)
-        erange = errno == ERANGE
-        consumed = end.map { $0 - UnsafeMutablePointer(mutating: s) } ?? 0
-      }
-    }
-    checkConversion(a, consumed, erange)
-    return value
+    let r = scanFloating(a)
+    checkConversion(a, r.consumed, r.outOfRange)
+    return r.value
   }
 
   /// A width or precision from an argument; nil if it can't be used (which ends the whole run).
@@ -331,25 +281,16 @@ import Darwin
     if quoted(a) {
       value = asciicode(a)
     } else {
-      var consumed = 0
-      var erange = false
-      (a + [0]).withUnsafeBufferPointer { p in
-        p.baseAddress!.withMemoryRebound(to: CChar.self, capacity: p.count) { s in
-          var end: UnsafeMutablePointer<CChar>? = nil
-          errno = 0
-          value = Int(strtoimax(s, &end, 0))
-          erange = errno == ERANGE
-          consumed = end.map { $0 - UnsafeMutablePointer(mutating: s) } ?? 0
-        }
-      }
-      if !checkConversion(a, consumed, erange) {
+      let r = scanSigned(a)
+      value = r.value
+      if !checkConversion(a, r.consumed, r.outOfRange) {
         return nil
       }
     }
     if value < Int(Int32.min) || value > Int(Int32.max) {
       // (the system utility names the argument after this one)
       let named = gargv < argv.count ? argv[gargv] : Array("(null)".utf8)
-      warn(named + Array(": \(String(cString: strerror(ERANGE)))".utf8))
+      warn("\(shown(named)): \(Errno.outOfRange.description)")
       rval = 1
       return nil
     }
@@ -372,25 +313,51 @@ import Darwin
     return n
   }
 
-  /// Writes one conversion with the C library's formatting.  `spec` is a complete conversion specification.
+  /// Writes one number conversion with the C library's formatting.  `spec` is a complete conversion specification.
   func emit(_ spec: [UInt8], _ values: [CVarArg]) {
-    let specification = spec + [0]
-    var text = [UInt8]()
-    specification.withUnsafeBufferPointer { p in
-      p.baseAddress!.withMemoryRebound(to: CChar.self, capacity: p.count) { f in
-        // the size first, then the text
-        let needed = withVaList(values) { vsnprintf(nil, 0, f, $0) }
-        if needed < 0 { return }
-        var buffer = [UInt8](repeating: 0, count: Int(needed) + 1)
-        buffer.withUnsafeMutableBytes { raw in
-          raw.baseAddress!.withMemoryRebound(to: CChar.self, capacity: raw.count) { b in
-            _ = withVaList(values) { vsnprintf(b, raw.count, f, $0) }
-          }
-        }
-        text = Array(buffer.prefix(Int(needed)))
+    output += Array(String(decoding: spec, as: UTF8.self).cFormat(values).utf8)
+  }
+
+  /// Writes a `%s` or `%c` conversion of `text`, the way the C library does: the width and the precision count bytes
+  /// (so a precision can cut through a multibyte character), a zero flag pads with zeros, and a `-` flag or a
+  /// negative `*` width pads on the right.  `spec` is the specification without its conversion character.
+  func emitText(_ spec: [UInt8], _ text: [UInt8], width: Int32, precision: Int32, character: Bool) {
+    var left = false
+    var zero = false
+    var i = 1
+    while i < spec.count, Array("#'-+ 0".utf8).contains(spec[i]) {
+      if spec[i] == UInt8(ascii: "-") { left = true }
+      if spec[i] == UInt8(ascii: "0") { zero = true }
+      i += 1
+    }
+    var minimum = 0
+    if i < spec.count, spec[i] == UInt8(ascii: "*") {
+      if width < 0 { left = true }
+      minimum = Int(width.magnitude)
+      i += 1
+    } else {
+      let n = digitCount(spec, i)
+      minimum = Int(String(decoding: spec[i..<(i + n)], as: UTF8.self)) ?? 0
+      i += n
+    }
+    var limit: Int? = nil
+    if i < spec.count, spec[i] == UInt8(ascii: ".") {
+      i += 1
+      if i < spec.count, spec[i] == UInt8(ascii: "*") {
+        if precision >= 0 { limit = Int(precision) }
+      } else {
+        let n = digitCount(spec, i)
+        limit = Int(String(decoding: spec[i..<(i + n)], as: UTF8.self)) ?? 0
       }
     }
-    output += text
+    // (a string ends at a NUL, as a C string does: a NUL can come from a \0 in a %b argument)
+    var body = character ? text : Array(text.prefix { $0 != 0 })
+    // (a precision doesn't apply to a character)
+    if !character, let limit, body.count > limit {
+      body = Array(body.prefix(limit))
+    }
+    let padding = [UInt8](repeating: zero && !left ? UInt8(ascii: "0") : UInt8(ascii: " "), count: max(0, minimum - body.count))
+    output += left ? body + padding : padding + body
   }
 
   /// Implements the conversion that starts at `format[at]` (a %).  Returns where the format goes on, nil for
@@ -489,7 +456,7 @@ import Darwin
       longDouble = true
       i += 1
       if i >= format.count || !Array("aAeEfFgG".utf8).contains(format[i]) {
-        warn(Array("bad modifier L for %".utf8) + (i < format.count ? [format[i]] : []))
+        warn("bad modifier L for %\(shown(i < format.count ? [format[i]] : []))")
         return nil
       }
     }
@@ -522,7 +489,7 @@ import Darwin
         // a lone NUL is written as it is, without any formatting
         output.append(0)
       } else {
-        emit(spec, values(cString(p)))
+        emitText(spec, p, width: fieldwidth, precision: precision, character: false)
       }
       if getout {
         return endFormat
@@ -531,13 +498,11 @@ import Darwin
       let p = getchr()
       // (nothing is written when there is no character, not even the padding)
       if p != 0 {
-        spec.append(convch)
-        emit(spec, values(p))
+        emitText(spec, [UInt8(truncatingIfNeeded: p)], width: fieldwidth, precision: precision, character: true)
       }
     case UInt8(ascii: "s"):
       let p = getstr()
-      spec.append(convch)
-      emit(spec, values(cString(p)))
+      emitText(spec, p, width: fieldwidth, precision: precision, character: false)
     case UInt8(ascii: "d"), UInt8(ascii: "i"):
       let p = getintmax()
       spec.append(UInt8(ascii: "j"))
@@ -557,22 +522,12 @@ import Darwin
         emit(spec, values(p))
       }
     default:
-      warn(Array("illegal format character ".utf8) + [convch])
+      warn("illegal format character \(shown([convch]))")
       return nil
     }
 
     return i
   }
-
-  /// The bytes of `p` as a NUL-terminated C string that stays valid for the call it is used in.
-  func cString(_ p: [UInt8]) -> CVarArg {
-    let storage = UnsafeMutablePointer<CChar>.allocate(capacity: p.count + 1)
-    for (i, b) in p.enumerated() { storage[i] = CChar(bitPattern: b) }
-    storage[p.count] = 0
-    strings.append(storage)
-    return storage
-  }
-  var strings = [UnsafeMutablePointer<CChar>]()
 
   // MARK: escapes
 

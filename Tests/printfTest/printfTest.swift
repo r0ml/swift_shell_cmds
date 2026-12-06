@@ -51,7 +51,8 @@ import ShellTesting
   /// A character in an argument is read by the locale: in ISO8859-1 every byte is a character, so the first byte
   /// of the UTF-8 for ä (0xC3) is what the argument is the value of; in UTF-8 it is U+00E4.
   @Test func test_l1_locale() async throws {
-    try await run(output: "195\n", args: "%d\n", "'ä", env: ["LC_ALL": "en_US.ISO8859-1"])
+    // the character is always decoded as UTF-8: the locale does not change it
+    try await run(output: "228\n", args: "%d\n", "'ä", env: ["LC_ALL": "en_US.ISO8859-1"])
     try await run(output: "228\n", args: "%d\n", "'ä", env: ["LC_ALL": "en_US.UTF-8"])
   }
 
