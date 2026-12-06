@@ -34,30 +34,11 @@
  */
 import CMigration
 
-import Darwin
-
 @main struct printenv : ShellCommand {
   var options: CommandOptions!
   
-  /// The entries of the environment the process was started with.  (The runtime adds some of its own, such as
-  /// __CF_USER_TEXT_ENCODING, if they aren't there; those live in malloc'd memory, but what the process was
-  /// given is on the stack, above the first argument.)
-
   struct CommandOptions {
     var args : [String] = []
-  }
-
-  func originalEntries() -> [UnsafeMutablePointer<CChar>] {
-    var found = [UnsafeMutablePointer<CChar>]()
-    let firstArgument = CommandLine.unsafeArgv[0].map { UnsafeRawPointer($0) }
-    var entry = environ
-    while let e = entry.pointee {
-      if firstArgument == nil || UnsafeRawPointer(e) >= firstArgument! {
-        found.append(e)
-      }
-      entry += 1
-    }
-    return found
   }
 
   func parseOptions() async throws(CmdErr) -> CommandOptions {
@@ -72,25 +53,25 @@ import Darwin
   }
   
   func runCommand() async throws(CmdErr) {
-    let entries = originalEntries()
+    // what the process was started with (which isn't sorted, and needn't be text)
+    let entries = Environment.startupEntries()
+    var output = [UInt8]()
     if let name = options.args.first {
       // only the value is printed, and the first entry with that name is the one
       let wanted = Array(name.utf8)
-      for e in entries {
-        let length = strlen(e)
-        let bytes = UnsafeBufferPointer(start: UnsafeRawPointer(e).assumingMemoryBound(to: UInt8.self), count: length)
-        if length > wanted.count && bytes[wanted.count] == UInt8(ascii: "=") && bytes.starts(with: wanted) {
-          puts(e + wanted.count + 1)
-          return
-        }
+      guard let entry = entries.first(where: {
+        $0.count > wanted.count && $0[wanted.count] == UInt8(ascii: "=") && $0.starts(with: wanted)
+      }) else {
+        exit(1)
       }
-      exit(1)
+      output = Array(entry[(wanted.count + 1)...]) + [UInt8(ascii: "\n")]
+    } else {
+      for entry in entries {
+        output += entry
+        output.append(UInt8(ascii: "\n"))
+      }
     }
-
-    // every entry as it is in the environment (which isn't sorted, and needn't be text)
-    for e in entries {
-      puts(e)
-    }
+    _ = try? FileDescriptor.standardOutput.writeAll(output)
   }
 
   let usage = "usage: printenv [name]"
