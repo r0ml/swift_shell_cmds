@@ -198,4 +198,19 @@ final class PwdTree {
     #expect(result.data.isEmpty)
     #expect(result.error == "pwd: .: No such file or directory\n")
   }
+
+  // MARK: a working directory deeper than PATH_MAX
+
+  @Test(arguments: [["-P"], [String]()])
+  func workingDirectoryLongerThanPathMax(_ args: [String]) async throws {
+    let t = PwdTree()
+    defer { t.remove() }
+    let path = try pwdExecutable()
+    // six levels of 200 characters make a path of well over a thousand bytes (the system pwd can't show it)
+    let script = "d=$(printf 'a%.0s' $(seq 1 200)); for i in 1 2 3 4 5 6; do mkdir $d && cd $d || exit 9; done; exec \"$0\" \"$@\""
+    let result = try await DarwinProcess().run("/bin/sh", args: ["-c", script, path] + args, env: [:], cd: FilePath(t.path("")))
+    let expected = t.path("") + "/" + Array(repeating: String(repeating: "a", count: 200), count: 6).joined(separator: "/") + "\n"
+    #expect(result.code == 0, Comment("\(result.error)"))
+    #expect(try result.string(encoded: .utf8) == expected)
+  }
 }

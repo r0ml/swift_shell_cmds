@@ -156,9 +156,9 @@ final class RealpathTree {
   @Test func namesWithOddCharacters() async throws {
     let t = RealpathTree()
     defer { t.remove() }
-    // characters that can't be seen are shown the way the C library shows them
-    try await resolve(t, ["@/a\u{7}b"], output: "", error: "realpath: \(t.root)/a\\ab: No such file or directory\n", status: 1)
-    try await resolve(t, ["@/a\u{1b}b"], output: "", error: "realpath: \(t.root)/a\\033b: No such file or directory\n", status: 1)
+    // a message is text: characters that can't be seen are written as they are (the C library would escape them)
+    try await resolve(t, ["@/a\u{7}b"], output: "", error: "realpath: \(t.root)/a\u{7}b: No such file or directory\n", status: 1)
+    try await resolve(t, ["@/a\u{1b}b"], output: "", error: "realpath: \(t.root)/a\u{1b}b: No such file or directory\n", status: 1)
     try await resolve(t, ["@/é日"], output: "", error: "realpath: \(t.root)/é日: No such file or directory\n", status: 1)
   }
 

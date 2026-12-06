@@ -35,13 +35,10 @@
 
 import CMigration
 
-import Darwin
-
 @main final class realpathCommand : ShellCommand {
   struct CommandOptions {
     var qflag = false
-    /// the paths as they were passed (C strings: a name need not be text)
-    var args = [[CChar]]()
+    var args = [String]()
   }
 
   var options : CommandOptions!
@@ -60,30 +57,18 @@ import Darwin
       }
     }
     // the paths are the last arguments on the command line
-    let count = go.remaining.count
-    let all = Int(CommandLine.argc)
-    for i in (all - count)..<all {
-      if let p = CommandLine.unsafeArgv[i] {
-        opts.args.append(Array(UnsafeBufferPointer(start: p, count: strlen(p) + 1)))
-      }
-    }
+    opts.args = Array(CommandLine.arguments.suffix(go.remaining.count))
     return opts
   }
 
   func runCommand() throws(CmdErr) {
     var rval = 0
-    for path in options.args.isEmpty ? [[CChar(UInt8(ascii: ".")), 0]] : options.args {
-      if let resolved = Darwin.realpath(path, nil) {
-        puts(resolved)
-        free(resolved)
-      } else {
+    for path in options.args.isEmpty ? ["."] : options.args {
+      do {
+        print(try FilePath(path).realpath().string)
+      } catch {
         if !options.qflag {
-          // (the C library shows the characters in the name that can't be seen)
-          let e = errno
-          path.withUnsafeBufferPointer { p in
-            errno = e
-            withVaList([p.baseAddress!]) { vwarn("%s", $0) }
-          }
+          warnc(error.code, path)
         }
         rval = 1
       }

@@ -33,36 +33,21 @@
  * SUCH DAMAGE.
  */
 
-import CMigration 
-
-import Darwin
-
+import CMigration
 
 @main final class pwd : ShellCommand {
 
   var usage = "usage: pwd [-L | -P]"
 
   /// The working directory as $PWD names it, if that is an absolute path with no "." or ".." in it that really
-  /// is the working directory.  Otherwise nil, with errno saying why.
-  func getcwd_logical() -> UnsafePointer<CChar>? {
-    if let pwd = getenv("PWD"), pwd.pointee == CChar(UInt8(ascii: "/")) {
-      // a path with . or .. components is not a logical path
-      let dotted = String(cString: pwd).split(separator: "/").contains { $0 == "." || $0 == ".." }
-      if !dotted {
-        var lg = stat()
-        var phy = stat()
-        if stat(pwd, &lg) == -1 || stat(".", &phy) == -1 {
-          // (whatever the reason, the physical path is tried next)
-          errno = ENOENT
-          return nil
-        }
-        if lg.st_dev == phy.st_dev && lg.st_ino == phy.st_ino {
-          return UnsafePointer(pwd)
-        }
-      }
-    }
-    errno = ENOENT
-    return nil
+  /// is the working directory.  Otherwise nil.
+  func getcwd_logical() -> String? {
+    guard let pwd = Environment["PWD"], pwd.hasPrefix("/") else { return nil }
+    // a path with . or .. components is not a logical path
+    if pwd.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) { return nil }
+    // (whatever the reason a lookup fails, the physical path is tried next)
+    guard let lg = try? FilePath(pwd).stat(followTargetSymlink: true), let phy = try? FilePath(".").stat(followTargetSymlink: true) else { return nil }
+    return lg.deviceID == phy.deviceID && lg.inode == phy.inode ? pwd : nil
   }
 
   struct CommandOptions {
@@ -94,14 +79,14 @@ import Darwin
   func runCommand() throws(CmdErr) {
     // the logical path unless that was asked not to be, or can't be had
     if !options.physical, let logical = getcwd_logical() {
-      puts(logical)
+      print(logical)
       return
     }
-    if options.physical || errno == ENOENT, let physical = getcwd(nil, 0) {
-      puts(physical)
-      free(physical)
-      return
+    do {
+      print(try Environment.currentDirectory().string)
+    } catch {
+      warnc(error.code, ".")
+      throw CmdErr(1)
     }
-    err(1, ".")
   }
 }
