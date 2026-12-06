@@ -36,12 +36,10 @@
 
 import CMigration
 
-import Darwin
-
 let FILENAME = "nohup.out"
-let EXIT_NOEXEC : Int32 = 126
-let EXIT_NOTFOUND : Int32 = 127
-let EXIT_MISC : Int32 = 127
+let EXIT_NOEXEC = 126
+let EXIT_NOTFOUND = 127
+let EXIT_MISC = 127
 
 @main struct nohup : ShellCommand {
   struct CommandOptions {
@@ -60,14 +58,14 @@ let EXIT_MISC : Int32 = 127
     do {
       first = try go.getopt()
     } catch {
-      throw CmdErr(Int(EXIT_MISC), error.message)
+      throw CmdErr(EXIT_MISC, error.message)
     }
     if first != nil {
-      throw CmdErr(Int(EXIT_MISC))
+      throw CmdErr(EXIT_MISC)
     }
     opts.args = go.remaining
     if opts.args.isEmpty {
-      throw CmdErr(Int(EXIT_MISC))
+      throw CmdErr(EXIT_MISC)
     }
     return opts
   }
@@ -75,39 +73,54 @@ let EXIT_MISC : Int32 = 127
   func runCommand() throws(CmdErr) {
     let args = options.args
 
-    if isatty(STDOUT_FILENO) != 0 {
+    if FileDescriptor.standardOutput.isTerminal {
       dofile()
     }
-    if isatty(STDERR_FILENO) != 0 && dup2(STDOUT_FILENO, STDERR_FILENO) == -1 {
-      // may have just closed stderr
-      throw CmdErr(Int(EXIT_MISC))
+    if FileDescriptor.standardError.isTerminal {
+      do {
+        _ = try FileDescriptor.standardOutput.duplicate(as: .standardError)
+      } catch {
+        // may have just closed stderr
+        throw CmdErr(EXIT_MISC)
+      }
     }
 
-    signal(SIGHUP, SIG_IGN)
+    Signal.hangUp.install(.ignore)
 
     let failure = execvp(args[0], args)
-    let status = failure.code == ENOENT ? EXIT_NOTFOUND : EXIT_NOEXEC
-    throw CmdErr(Int(status), "\(args[0]): \(String(cString: strerror(failure.code)))")
+    let status = failure.code == Errno.noSuchFileOrDirectory.rawValue ? EXIT_NOTFOUND : EXIT_NOEXEC
+    throw CmdErr(status, "\(args[0]): \(Errno(rawValue: failure.code).description)")
   }
 
   /// Sends standard output to nohup.out in the current directory, or else in the home directory.
   func dofile() {
+    func openOutput(_ path: String) -> FileDescriptor? {
+      try? FileDescriptor.open(FilePath(path), .readWrite, options: [.create],
+                               permissions: FilePermissions(rawValue: 0o600))
+    }
+
     var path = FILENAME
-    var fd = open(path, O_RDWR | O_CREAT, 0o600)
-    if fd == -1 {
-      guard let home = getenv("HOME"), home.pointee != 0 else {
-        errx(Int(EXIT_MISC), "can't open a nohup.out file")
+    var output = openOutput(path)
+    if output == nil {
+      guard let home = Environment["HOME"], !home.isEmpty else {
+        errx(EXIT_MISC, "can't open a nohup.out file")
       }
-      path = "\(String(cString: home))/\(FILENAME)"
-      fd = open(path, O_RDWR | O_CREAT, 0o600)
-      if fd == -1 || path.utf8.count >= Int(PATH_MAX) {
-        errx(Int(EXIT_MISC), "can't open a nohup.out file")
+      path = "\(home)/\(FILENAME)"
+      output = openOutput(path)
+      if output == nil || path.utf8.count >= MAXPATHLEN {
+        errx(EXIT_MISC, "can't open a nohup.out file")
       }
     }
-    lseek(fd, 0, SEEK_END)
-    if dup2(fd, STDOUT_FILENO) == -1 {
-      err(Int(EXIT_MISC), "")
+    guard let output else { return }
+
+    _ = try? output.seek(offset: 0, from: .end)
+    do {
+      _ = try output.duplicate(as: .standardOutput)
+    } catch {
+      warnc((error as? Errno)?.rawValue ?? Errno.badFileDescriptor.rawValue, "")
+      exit(EXIT_MISC)
     }
+
     var se = FileDescriptor.standardError
     print("appending output to \(path)", to: &se)
   }
