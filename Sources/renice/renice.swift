@@ -35,8 +35,6 @@
 
 import CMigration
 
-import Darwin
-
 @main final class renice : ShellCommand {
   struct CommandOptions {
     /// -n: the priority is a change to the one the process has
@@ -68,27 +66,18 @@ import Darwin
     return opts
   }
 
-  /// A whole decimal number (strtol takes white space and a sign first) as the longest integer it fits in, and
-  /// whether it was out of range.  Nil if there isn't a number in all of the string.
+  /// A whole decimal number (white space and a sign may come first).  A number too big for an Int32 is
+  /// reported as out of range.  Nil if there isn't a number in all of the string.
   func parseNumber(_ text: String) -> (value: Int, erange: Bool)? {
-    var end: UnsafeMutablePointer<CChar>? = nil
-    var result: (Int, Bool)? = nil
-    text.withCString { p in
-      errno = 0
-      let v = strtol(p, &end, 10)
-      let erange = errno == ERANGE
-      if end != UnsafeMutablePointer(mutating: p) && end?.pointee == 0 {
-        result = (v, erange)
-      }
-    }
-    return result
+    guard let v = parseSignedDecimal(text) else { return nil }
+    return (v, v > Int(Int32.max) || v < Int(Int32.min))
   }
 
   func runCommand() throws(CmdErr) {
-    var which = PRIO_PROCESS
+    var which = Kind.process
     var havedelim = false
     var haveprio = false
-    var prio: Int32 = 0
+    var prio = 0
     var errs = 0
     var incr = options.incr
     // the argument after a -n is the priority, whatever it looks like
@@ -97,9 +86,9 @@ import Darwin
     for arg in options.args {
       if !havedelim && !priorityNext {
         switch arg {
-        case "-g": which = PRIO_PGRP; continue
-        case "-u": which = PRIO_USER; continue
-        case "-p": which = PRIO_PROCESS; continue
+        case "-g": which = .processGroup; continue
+        case "-u": which = .user; continue
+        case "-p": which = .process; continue
         case "--": havedelim = true; continue
         case "-n":
           if haveprio {
@@ -120,26 +109,26 @@ import Darwin
         guard let n = parseNumber(arg) else {
           errx(1, "priority argument \(arg) is invalid.")
         }
-        if n.erange || n.value > Int(Int32.max) || n.value < Int(Int32.min) {
+        if n.erange {
           errx(1, "priority argument \(arg) is out of range.")
         }
-        prio = Int32(min(max(n.value, Int(PRIO_MIN)), Int(PRIO_MAX)))
+        prio = min(max(n.value, Priority.minimum), Priority.maximum)
         haveprio = true
         priorityNext = false
         continue
       }
 
-      var who: id_t = 0
-      let kind = which == PRIO_USER ? "uid" : "pid"
-      if which == PRIO_USER, let pw = getpwnam(arg) {
-        who = pw.pointee.pw_uid
+      var who = 0
+      let kind = which == .user ? "uid" : "pid"
+      if which == .user, let pw = getPasswd(for: arg) {
+        who = pw.userId
       } else {
         guard let n = parseNumber(arg) else {
           warnx("\(kind) argument \(arg) is invalid.")
           errs += 1
           continue
         }
-        if n.erange || n.value > Int(Int32.max) || n.value < Int(Int32.min) {
+        if n.erange {
           warnx("\(kind) argument \(arg) is out of range.")
           errs += 1
           continue
@@ -149,7 +138,7 @@ import Darwin
           errs += 1
           continue
         }
-        who = id_t(n.value)
+        who = n.value
       }
       errs += donice(which: which, who: who, prio: prio, incr: incr)
     }
@@ -164,22 +153,37 @@ import Darwin
     }
   }
 
-  func donice(which: Int32, who: id_t, prio priority: Int32, incr: Bool) -> Int {
+  /// What the priority belongs to: the processes with an ID, those of a process group, or those of a user.
+  enum Kind {
+    case process, processGroup, user
+
+    func target(_ who: Int) -> Priority.Target {
+      switch self {
+      case .process: return .process(who)
+      case .processGroup: return .processGroup(who)
+      case .user: return .user(who)
+      }
+    }
+  }
+
+  func donice(which: Kind, who: Int, prio priority: Int, incr: Bool) -> Int {
+    let target = which.target(who)
     var prio = priority
-    errno = 0
-    let oldprio = getpriority(which, who)
-    if oldprio == -1 && errno != 0 {
-      let e = errno
-      errno = e
-      withVaList([Int32(truncatingIfNeeded: who)]) { vwarn("%d: getpriority", $0) }
+    let oldprio: Int
+    do {
+      oldprio = try Priority.get(target)
+    } catch {
+      warnc(error.code, "\(who): getpriority")
       return 1
     }
     if incr {
       prio = oldprio + prio
     }
-    prio = min(max(prio, PRIO_MIN), PRIO_MAX)
-    if setpriority(which, who, prio) < 0 {
-      withVaList([Int32(truncatingIfNeeded: who)]) { vwarn("%d: setpriority", $0) }
+    prio = min(max(prio, Priority.minimum), Priority.maximum)
+    do {
+      try Priority.set(prio, for: target)
+    } catch {
+      warnc(error.code, "\(who): setpriority")
       return 1
     }
     return 0
