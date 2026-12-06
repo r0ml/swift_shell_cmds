@@ -410,7 +410,7 @@ import Darwin
       Darwin.gettimeofday(&utx.ut_tv, nil)
       Darwin.pututxline(&utx)
 
-      let ll = userName
+      let ll = userName ?? getPasswd(of: userId)?.name ?? ""
 
       // FIXME: is this right?
       ll.withCString {  withVaList([$0]) { Darwin.vsyslog(LOG_NOTICE, "date set by %s", $0 )  } }

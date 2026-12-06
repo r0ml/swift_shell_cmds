@@ -238,10 +238,9 @@ import CMigration
       print("groups\t", terminator: "")
       group(pw, true);
     } else {
-      let login = userName
       let ridu = userId
       pw = getPasswd(of: ridu)
-      if pw == nil || login != pw!.name {
+      if let login = userName, pw == nil || login != pw!.name {
         print("login\t\(login)");
       }
       if let pw {

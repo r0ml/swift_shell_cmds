@@ -35,8 +35,6 @@
 
 import CMigration
 
-import Darwin
-
 @main struct logname : ShellCommand {
 
   typealias CommandOptions = Void
@@ -51,10 +49,10 @@ import Darwin
 
   func runCommand() async throws(CmdErr) {
     // there is no login name when the process isn't part of a login session
-    guard let p = getlogin() else {
-      throw CmdErr(1, String(cString: strerror(errno)))
+    guard let name = userName else {
+      throw CmdErr(1, "no login name")
     }
-    print(String(cString: p))
+    print(name)
   }
   
   var usage: String = "usage: logname"
