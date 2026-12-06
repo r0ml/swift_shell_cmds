@@ -135,7 +135,8 @@ extension jotTest {
     (["-c", "5", "65"], "A\nB\nC\nD\nE\n", 0),
     (["-c", "5", "33"], "!\n\"\n#\n$\n%\n", 0),
     (["-c", "3", "0"], "\0\n\u{1}\n\u{2}\n", 0),
-    (["-c", "3", "256"], "\0\n\u{1}\n\u{2}\n", 0),
+    // a character is a Unicode scalar here (the system jot writes the value modulo 256 as one byte: 0, 1, 2)
+    (["-c", "3", "256"], "Ā\nā\nĂ\n", 0),
     (["-c", "128", "0"], "\0\n\u{1}\n\u{2}\n\u{3}\n\u{4}\n\u{5}\n\u{6}\n\u{7}\n\u{8}\n\t\n\n\n\u{b}\n\u{c}\n\r\n\u{e}\n\u{f}\n\u{10}\n\u{11}\n\u{12}\n\u{13}\n\u{14}\n\u{15}\n\u{16}\n\u{17}\n\u{18}\n\u{19}\n\u{1a}\n\u{1b}\n\u{1c}\n\u{1d}\n\u{1e}\n\u{1f}\n \n!\n\"\n#\n$\n%\n&\n'\n(\n)\n*\n+\n,\n-\n.\n/\n0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n:\n;\n<\n=\n>\n?\n@\nA\nB\nC\nD\nE\nF\nG\nH\nI\nJ\nK\nL\nM\nN\nO\nP\nQ\nR\nS\nT\nU\nV\nW\nX\nY\nZ\n[\n\\\n]\n^\n_\n`\na\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\nn\no\np\nq\nr\ns\nt\nu\nv\nw\nx\ny\nz\n{\n|\n}\n~\n\u{7f}\n", 0),
     (["-c", "5", "65", "70"], "A\nB\nC\nD\nF\n", 0),
     (["-c", "1", "65"], "A\n", 0),
@@ -219,7 +220,7 @@ extension jotTest {
     (["-w", "", "3", "5"], "5\n6\n7\n", 0),
     (["-w", "", "3"], "1\n2\n3\n", 0),
     (["-w", "%d", "1", "0"], "0\n", 0),
-    (["-w", "%c", "3", "256"], "\0\n\u{1}\n\u{2}\n", 0),
+    (["-w", "%c", "3", "256"], "Ā\nā\nĂ\n", 0),
     (["-w", "%d", "3", "1.5"], "1\n2\n3\n", 0),
     (["-w", "%d", "-", "1.5", "3"], "1\n2\n", 0),
     (["-w", "%d", "3", "2147483648"], "", 1),
@@ -895,14 +896,16 @@ extension jotTest {
     try await run(status: 1, args: "-r", "5", "1", "6", "x")
   }
 
-  // MARK: output that is not valid UTF-8
+  // MARK: characters above 127 (Unicode semantics)
 
-  @Test func characterOutsideAsciiIsItsLastByteAsASignedChar() async throws {
-    // "é" is the bytes c3 a9; the last one, a9, is -87 as a signed char, which is printed as a raw byte
-    try await run(output: [0xa9, 0x0a, 0xaa, 0x0a, 0xab, 0x0a], args: "-c", "3", "é")
+  // The system jot writes single raw bytes here (which are not valid UTF-8); this one writes the characters.
+
+  @Test func characterOutsideAsciiIsItsScalarValue() async throws {
+    // the system jot takes the last byte of "é" (a9, which is -87 as a signed char); this takes the character, 233
+    try await run(output: "é\nê\në\n", args: "-c", "3", "é")
   }
 
-  @Test func charactersAbove127AreRawBytes() async throws {
-    try await run(output: [0x7e, 0x0a, 0x7f, 0x0a, 0x80, 0x0a, 0x81, 0x0a], args: "-c", "4", "126")
+  @Test func charactersAbove127AreUnicodeScalars() async throws {
+    try await run(output: "~\n\u{7f}\n\u{80}\n\u{81}\n", args: "-c", "4", "126")
   }
 }

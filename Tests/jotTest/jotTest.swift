@@ -64,6 +64,26 @@ import ShellTesting
     }
   }
   
+  // The format is treated as Unicode text, so non-ASCII text in it comes out as it was written.
+  @Test func nonASCIIFormatText() async throws {
+    try await run(output: "é1\né2\né3\n", args: "-w", "é%d", "3")
+    try await run(output: "日本001|\n日本002|\n", args: "-w", "日本%03d|", "2")
+  }
+
+  @Test func nonASCIISeparator() async throws {
+    try await run(output: "1→2→3\n", args: "-s", "→", "3")
+  }
+
+  // %c takes a Unicode scalar value (the system jot writes the single byte 0xC8 here, which is not valid UTF-8)
+  @Test func characterConversionIsAUnicodeScalar() async throws {
+    try await run(output: "È\n", args: "-c", "1", "200")
+    try await run(output: "A\nB\nC\n", args: "-c", "3", "65")
+  }
+
+  @Test func widthCountsCharacters() async throws {
+    try await run(output: "    é|\n", args: "-w", "%5c|", "1", "233")
+  }
+
   @Test func test01() async throws { try await doTest("x", ["-w", "%X", "-s", ",", "100", "1", "200"]) }
   @Test func test02() async throws { try await doTest("hhhh", "jot 50 20 120 2") }
   @Test func test03() async throws { try await doTest("hhhd", "jot 50 20 120 -") }

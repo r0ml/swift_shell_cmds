@@ -35,8 +35,6 @@
 
 import CMigration
 
-import Darwin
-
 /// The size of the buffer that holds the format word (BUFSIZ), terminator included
 let FORMAT_SIZE = 1024
 
@@ -122,7 +120,7 @@ let HAVE_REPS = 8
           opts.nofinalnl = true
       case "p":
           // atoi(3): a leading number, and anything else counts as 0
-          let p = Int(atoi(optarg))
+          let p = Int(leadingInt32(optarg))
           if p < 0 {
             errx(1, "bad precision value")
           }
@@ -142,14 +140,10 @@ let HAVE_REPS = 8
     switch opts.args.count {
     case 4:
         if !is_default(opts.args[3]) {
-        let z = withUnsafeMutablePointer(to: &self.s) {
-          let r = withVaList([$0]) {
-            vsscanf(opts.args[3], "%lf", $0)
-          }
-          return r
-        }
-        if z == 0 {
-          errx(1, "bad s value: \(opts.args[3])")
+        switch scanDouble(opts.args[3]) {
+        case .value(let v): s = v
+        case .mismatch: errx(1, "bad s value: \(opts.args[3])")
+        case .endOfInput: break   // sscanf reports end of input, which isn't a failure here
         }
           opts.mask |= HAVE_STEP
           if opts.randomize {
@@ -159,14 +153,10 @@ let HAVE_REPS = 8
       fallthrough
     case 3:
         if !is_default(opts.args[2]) {
-        let z = withUnsafeMutablePointer(to: &self.ender) {
-          let r = withVaList([$0]) {
-            vsscanf(opts.args[2], "%lf", $0)
-          }
-          return r
-        }
-        if z == 0 {
-          ender = lastByte(opts.args[2])
+        switch scanDouble(opts.args[2]) {
+        case .value(let v): ender = v
+        case .mismatch: ender = lastScalar(opts.args[2])
+        case .endOfInput: break
         }
           opts.mask |= HAVE_ENDER
         if opts.prec < 0 {
@@ -176,14 +166,10 @@ let HAVE_REPS = 8
       fallthrough
     case 2:
         if !is_default(opts.args[1]) {
-        let z = withUnsafeMutablePointer(to: &self.begin) {
-          let r = withVaList([$0]) {
-            vsscanf(opts.args[1], "%lf", $0)
-          }
-          return r
-        }
-        if z == 0 {
-          begin = lastByte(opts.args[1])
+        switch scanDouble(opts.args[1]) {
+        case .value(let v): begin = v
+        case .mismatch: begin = lastScalar(opts.args[1])
+        case .endOfInput: break
         }
           opts.mask |= HAVE_BEGIN
         if opts.prec < 0 {
@@ -196,14 +182,10 @@ let HAVE_REPS = 8
       fallthrough
     case 1:
         if !is_default(opts.args[0]) {
-        let z = withUnsafeMutablePointer(to: &self.reps) {
-          let r = withVaList([$0]) {
-            vsscanf(opts.args[0], "%ld", $0)
-          }
-          return r
-        }
-        if z == 0 {
-          errx(1, "bad reps value: \(opts.args[0])")
+        switch scanLong(opts.args[0]) {
+        case .value(let v): reps = v
+        case .mismatch: errx(1, "bad reps value: \(opts.args[0])")
+        case .endOfInput: break
         }
           opts.mask |= HAVE_REPS
       }
@@ -315,7 +297,7 @@ let HAVE_REPS = 8
       x = ender - begin
       var i = 1
       while i <= reps || opts.infinity {
-        y = Double(arc4random()) / divisor
+        y = Double(UInt32.random(in: .min ... .max)) / divisor
         if (putdata(y * x + begin, (reps - i == 0) && !opts.infinity) != 0) {
           errx(1, "range error in conversion")
         }
@@ -362,44 +344,154 @@ let HAVE_REPS = 8
     return d >= Double(UInt32.max) ? UInt32.max : UInt32(d)
   }
   
-  /// The value of the last byte of an argument, as a signed char (used when a limit is a character)
-  func lastByte(_ s: String) -> Double {
-    Double(Int8(bitPattern: s.utf8.last ?? 0))
+  /// What sscanf(3) makes of a conversion: a value, a failure to match, or no input at all.
+  enum Scanned<T> {
+    case value(T)
+    case mismatch
+    case endOfInput
+  }
+  
+  /// `s` without the white space sscanf skips in front of a conversion.
+  private func skippingSpace(_ s: String) -> Substring {
+    Substring(s).drop { $0 == " " || ("\t"..."\r").contains($0) }
+  }
+  
+  /// The digits at the start of `s` (a Substring of ASCII digits, possibly empty).
+  private func leadingDigits(_ s: Substring, hex: Bool = false) -> Substring {
+    s.prefix { $0.isASCII && (hex ? $0.isHexDigit : $0.isNumber) }
+  }
+  
+  /// sscanf(s, "%ld"): optional white space, an optional sign, decimal digits; the rest of the string is ignored.
+  /// A number out of range saturates.
+  func scanLong(_ s: String) -> Scanned<Int> {
+    var rest = skippingSpace(s)
+    if rest.isEmpty { return .endOfInput }
+    var negative = false
+    if let first = rest.first, first == "+" || first == "-" {
+      negative = first == "-"
+      rest = rest.dropFirst()
+    }
+    let digits = leadingDigits(rest)
+    if digits.isEmpty { return .mismatch }
+    if let v = Int(digits) { return .value(negative ? -v : v) }
+    // too many digits for an Int, or exactly Int.min
+    if negative, digits == "9223372036854775808" { return .value(Int.min) }
+    return .value(negative ? Int.min : Int.max)
+  }
+  
+  /// atoi(3): the leading number of `s` (0 if it doesn't start with one), as a C int.
+  func leadingInt32(_ s: String) -> Int32 {
+    switch scanLong(s) {
+    case .value(let v): return Int32(truncatingIfNeeded: v)
+    default: return 0
+    }
+  }
+  
+  /// sscanf(s, "%lf"): optional white space, then the longest prefix that is a decimal or hexadecimal floating
+  /// point number, an infinity or a NaN, as strtod(3) reads it; the rest of the string is ignored.
+  func scanDouble(_ s: String) -> Scanned<Double> {
+    var rest = skippingSpace(s)
+    if rest.isEmpty { return .endOfInput }
+    var text = ""
+    if let first = rest.first, first == "+" || first == "-" {
+      text.append(first)
+      rest = rest.dropFirst()
+    }
+    let lower = rest.lowercased()
+    if lower.hasPrefix("infinity") { return Double(text + "infinity").map { .value($0) } ?? .mismatch }
+    if lower.hasPrefix("inf") { return Double(text + "inf").map { .value($0) } ?? .mismatch }
+    if lower.hasPrefix("nan") { return Double(text + "nan").map { .value($0) } ?? .mismatch }
+    
+    // hexadecimal: 0x, hex digits with an optional point, an optional binary exponent
+    if lower.hasPrefix("0x") {
+      var r = rest.dropFirst(2)
+      let whole = leadingDigits(r, hex: true)
+      r = r.dropFirst(whole.count)
+      var fraction: Substring = ""
+      if r.first == "." {
+        let f = leadingDigits(r.dropFirst(), hex: true)
+        if !whole.isEmpty || !f.isEmpty {
+          fraction = f
+          r = r.dropFirst(1 + f.count)
+        }
+      }
+      if !whole.isEmpty || !fraction.isEmpty {
+        var literal = "0x" + (whole.isEmpty ? "0" : String(whole))
+        if !fraction.isEmpty { literal += "." + fraction }
+        var exponent = ""
+        if let p = r.first, p == "p" || p == "P" {
+          var e = r.dropFirst()
+          var sign = ""
+          if let sg = e.first, sg == "+" || sg == "-" { sign = String(sg); e = e.dropFirst() }
+          let ed = leadingDigits(e)
+          if !ed.isEmpty { exponent = "p" + sign + ed }
+        }
+        return Double(text + literal + (exponent.isEmpty ? "p0" : exponent)).map { .value($0) } ?? .mismatch
+      }
+      // "0x" without digits: only the 0 is a number
+    }
+    
+    // decimal: digits with an optional point, an optional exponent
+    let whole = leadingDigits(rest)
+    var r = rest.dropFirst(whole.count)
+    var fraction: Substring = ""
+    if r.first == "." {
+      fraction = leadingDigits(r.dropFirst())
+      if !whole.isEmpty || !fraction.isEmpty { r = r.dropFirst(1 + fraction.count) }
+      else { fraction = "" }
+    }
+    if whole.isEmpty && fraction.isEmpty { return .mismatch }
+    var literal = (whole.isEmpty ? "0" : String(whole))
+    if !fraction.isEmpty { literal += "." + fraction }
+    if let e = r.first, e == "e" || e == "E" {
+      var x = r.dropFirst()
+      var sign = ""
+      if let sg = x.first, sg == "+" || sg == "-" { sign = String(sg); x = x.dropFirst() }
+      let ed = leadingDigits(x)
+      if !ed.isEmpty { literal += "e" + sign + ed }
+    }
+    return Double(text + literal).map { .value($0) } ?? .mismatch
+  }
+  
+  /// The value of the last character of an argument, as a Unicode scalar (used when a limit is a character).
+  /// The original takes the last byte, as a signed char; for ASCII the two agree.
+  func lastScalar(_ s: String) -> Double {
+    Double(s.unicodeScalars.last?.value ?? 0)
   }
     
   func putdata(_ x: Double, _ last: Bool) -> Int {
     let fmt = options.format
     if options.boring {
-      _ = withVaList([]) { vprintf(fmt.replacing("%", with: "%%"), $0) }
+      print(fmt, terminator: "")
     } else if options.longdata && options.nosign {
       if x <= Double(UInt.max) && x >= 0 {
-        _ = withVaList([cULong(x)]) { vprintf(fmt, $0) }
+        print(fmt.cFormat(cULong(x)), terminator: "")
       } else {
         return 1
       }
     } else if options.longdata {
       if x <= Double(Int.max) && x >= Double(Int.min) {
-        _ = withVaList([cLong(x)]) { vprintf(fmt, $0) }
+        print(fmt.cFormat(cLong(x)), terminator: "")
       } else {
         return 1
       }
     } else if options.chardata || (options.intdata && !options.nosign) {
       if x <= Double(Int32.max) && x >= Double(Int32.min) {
-        _ = withVaList([cInt(x)]) { vprintf(fmt, $0) }
+        print(fmt.cFormat(cInt(x)), terminator: "")
       } else {
         return 1
       }
     } else if options.intdata {
       if x <= Double(UInt32.max) && x >= 0 {
-        _ = withVaList([cUInt(x)]) { vprintf(fmt, $0) }
+        print(fmt.cFormat(cUInt(x)), terminator: "")
       } else {
         return 1
       }
     } else {
-      _ = withVaList([x]) { vprintf(fmt, $0) }
+      print(fmt.cFormat(x), terminator: "")
     }
     if !last {
-      fputs(options.sepstring, stdout)
+      print(options.sepstring, terminator: "")
     }
     
     return 0
@@ -441,7 +533,9 @@ let HAVE_REPS = 8
       if conversion.utf8.count >= room {
         errx(1, "-w word too long")
       }
-      opts.format.append(conversion)
+      // With no precision the original makes "%.-1f", which the C library reads as "%-1.0f" (precision 0, then
+      // "-1" as a flag and a width).  That is "%.0f", since a width of 1 never pads.
+      opts.format.append(opts.prec < 0 ? "%.0f" : conversion)
     } else if p >= f.count && opts.chardata {
       if 2 >= room {
         errx(1, "-w word too long")
