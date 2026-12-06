@@ -51,12 +51,38 @@ enum ScrDirection : UInt32 {
   case e = 101
 }
 
-/// The header of each record of a typescript made with -r.
+/// The header of each record of a typescript made with -r: the fields are written in the byte order of the machine
+/// that made it (the direction, which is small, shows which that was).
 struct stamp {
   var scr_len : UInt64 = 0 /* amount of data */
   var scr_sec : UInt64 = 0 /* time it arrived in seconds... */
   var scr_usec : UInt32 = 0 /* ...and microseconds */
   var scr_direction : UInt32 = 0 /* 'i', 'o', etc (also indicates endianness) */
+
+  /// The size of a header in the file.
+  static let size = 24
+
+  init() {}
+
+  /// The header as it is in the file; nil unless `bytes` is all of one.  (This machine is little-endian.)
+  init?(_ bytes: [UInt8]) {
+    guard bytes.count == stamp.size else { return nil }
+    func field(_ range: Range<Int>) -> UInt64 {
+      bytes[range].reversed().reduce(0) { $0 << 8 | UInt64($1) }
+    }
+    scr_len = field(0..<8)
+    scr_sec = field(8..<16)
+    scr_usec = UInt32(field(16..<20))
+    scr_direction = UInt32(field(20..<24))
+  }
+
+  /// The header as it goes in the file.
+  var bytes : [UInt8] {
+    func little<T: FixedWidthInteger>(_ v: T) -> [UInt8] {
+      (0..<(T.bitWidth / 8)).map { UInt8(truncatingIfNeeded: v >> ($0 * 8)) }
+    }
+    return little(scr_len) + little(scr_sec) + little(scr_usec) + little(scr_direction)
+  }
 }
 
 /// Input that has been read, and is waiting to be written to the pseudo-terminal.
@@ -88,7 +114,8 @@ struct BufferElement {
 
   var options : CommandOptions!
 
-  var fscript : UnsafeMutablePointer<FILE>!
+  /// The typescript.
+  var fscript : FileDescriptor!
   var master : Int32 = -1
   var showexit = false
 
@@ -151,13 +178,22 @@ struct BufferElement {
   func runCommand() async throws(CmdErr) {
     let o = options!
 
-    guard let f = fopen(o.fname, o.pflg ? "r" : o.aflg ? "a" : "w") else {
-      err(1, o.fname)
+    let f: FileDescriptor
+    do {
+      if o.pflg {
+        f = try FileDescriptor.open(FilePath(o.fname), .readOnly)
+      } else {
+        f = try FileDescriptor.open(FilePath(o.fname), .writeOnly,
+                                    options: o.aflg ? [.create, .append] : [.create, .truncate],
+                                    permissions: [.ownerReadWrite, .groupReadWrite, .otherReadWrite])
+      }
+    } catch {
+      die(error, o.fname)
     }
     fscript = f
 
     if o.pflg {
-      playback(f)
+      await playback(f)
     }
 
     var win = winsize()
@@ -182,7 +218,7 @@ struct BufferElement {
       err(1, "master F_SETFL")
     }
     // the command is to have only the terminal
-    for fd in [master, slave, fileno(fscript)] {
+    for fd in [master, slave, fscript.rawValue] {
       _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
     }
 
@@ -191,16 +227,14 @@ struct BufferElement {
     }
 
     if !o.qflg {
-      var tvec = time(nil)
       print("Script started, output file is \(o.fname)")
       if !o.rawout {
-        write(fscript, "Script started on \(String(cString: ctime(&tvec)))")
+        write(fscript, "Script started on \(ctimeLine(DateTime().secs))")
         if !o.args.isEmpty {
           showexit = true
           write(fscript, "Command: " + o.args.joined(separator: " ") + "\n")
         }
       }
-      fflush(fscript)
     }
     if ttyflg {
       var rtt = tt
@@ -286,8 +320,25 @@ struct BufferElement {
     return pid
   }
 
-  func write(_ f: UnsafeMutablePointer<FILE>, _ s: String) {
-    fputs(s, f)
+  func write(_ f: FileDescriptor, bytes: [UInt8]) {
+    _ = try? f.writeAll(bytes)
+  }
+
+  func write(_ f: FileDescriptor, _ s: String) {
+    _ = try? f.writeAll(Array(s.utf8))
+  }
+
+  /// What `ctime(3)` makes of a time (seconds since 1970), the final newline included.
+  func ctimeLine(_ seconds: Int) -> String {
+    (POSIXtime(local: DateTime(seconds))?.ctimeString ?? "") + "\n"
+  }
+
+  /// Ends the run because of an error: "script: what: reason", exiting with status 1.
+  func die(_ error: any Error, _ what: String? = nil) -> Never {
+    let reason = (error as? Errno)?.description ?? "\(error)"
+    var se = FileDescriptor.standardError
+    print("\(programName): " + (what.map { "\($0): " } ?? "") + reason, to: &se)
+    exit(1)
   }
 
   /// Copies between the terminal and the pseudo-terminal until the command is done with the latter.
@@ -295,7 +346,7 @@ struct BufferElement {
     var obuf_list = [BufferElement]()
     var obuf = [UInt8](repeating: 0, count: Int(BUFSIZ))
     var ibuf = [UInt8](repeating: 0, count: Int(BUFSIZ))
-    var start = time(nil)
+    var start = DateTime().secs
     var tvec = start
     var readstdin = true
 
@@ -365,7 +416,7 @@ struct BufferElement {
           }
           var stt = termios()
           if o.kflg && tcgetattr(master, &stt) >= 0 && (stt.c_lflag & tcflag_t(ECHO)) == 0 {
-            be.ibuf.withUnsafeBytes { _ = fwrite($0.baseAddress! + be.rpos, 1, cc, fscript) }
+            write(fscript, bytes: Array(be.ibuf[be.rpos..<(be.rpos + cc)]))
           }
           if cc == len {
             obuf_list.removeFirst()
@@ -383,16 +434,13 @@ struct BufferElement {
         if o.rawout {
           record(Array(obuf[0..<cc]), .o)
         } else {
-          _ = fwrite(obuf, 1, cc, fscript)
+          write(fscript, bytes: Array(obuf[0..<cc]))
         }
       }
-      tvec = time(nil)
+      // (the typescript is written as it is made, so there is nothing to flush)
+      tvec = DateTime().secs
       if tvec - start >= o.flushtime {
-        fflush(fscript)
         start = tvec
-      }
-      if o.Fflg {
-        fflush(fscript)
       }
     }
   }
@@ -420,7 +468,6 @@ struct BufferElement {
     if ttyflg {
       _ = tcsetattr(STDIN_FILENO, TCSAFLUSH, &tt)
     }
-    var tvec = time(nil)
     if options.rawout {
       record([], .e)
     }
@@ -429,11 +476,11 @@ struct BufferElement {
         if showexit {
           write(fscript, "\nCommand exit status: \(eno)")
         }
-        write(fscript, "\nScript done on \(String(cString: ctime(&tvec)))")
+        write(fscript, "\nScript done on \(ctimeLine(DateTime().secs))")
       }
       print("\nScript done, output file is \(options.fname)")
     }
-    fclose(fscript)
+    try? fscript.close()
     close(master)
     exit(eno)
   }
@@ -441,39 +488,45 @@ struct BufferElement {
   /// Writes a record, with its header, to the typescript.
   func record(_ buf : [UInt8], _ direction : ScrDirection) {
     var stampx = stamp()
-    var tv = timeval()
-
-    gettimeofday(&tv, nil)
+    let now = DateTime()
     stampx.scr_len = UInt64(buf.count)
-    stampx.scr_sec = UInt64(tv.tv_sec)
-    stampx.scr_usec = UInt32(tv.tv_usec)
+    stampx.scr_sec = UInt64(now.secs)
+    stampx.scr_usec = UInt32(now.nanosecs / 1000)
     stampx.scr_direction = direction.rawValue
 
-    var iov = [iovec](repeating: iovec(), count: 2)
-    withUnsafeMutableBytes(of: &stampx) { h in
-      buf.withUnsafeBytes { b in
-        iov[0] = iovec(iov_base: h.baseAddress, iov_len: h.count)
-        iov[1] = iovec(iov_base: UnsafeMutableRawPointer(mutating: b.baseAddress), iov_len: b.count)
-        if writev(fileno(fscript), iov, 2) == -1 {
-          err(1, "writev")
-        }
-      }
+    // the header and the data in one write, so that a record is never split
+    do {
+      try fscript.writeAll(stampx.bytes + buf)
+    } catch {
+      die(error, "writev")
     }
   }
 
   // MARK: playback
 
-  func consume(_ fp : UnsafeMutablePointer<FILE>, _ len : UInt64, _ reg : Bool) {
+  /// Up to `count` bytes from the typescript; fewer only at its end (or when there is an error).
+  func readFully(_ fp : FileDescriptor, _ count : Int) -> [UInt8] {
+    var result = [UInt8]()
+    result.reserveCapacity(count)
+    while result.count < count {
+      guard let chunk = try? fp.readUpToCount(count - result.count), !chunk.isEmpty else { break }
+      result += chunk
+    }
+    return result
+  }
+
+  func consume(_ fp : FileDescriptor, _ len : UInt64, _ reg : Bool) {
     if reg {
-      if fseeko(fp, off_t(bitPattern: len), SEEK_CUR) == -1 {
-        err(1, nil)
+      do {
+        _ = try fp.seek(offset: Int64(bitPattern: len), from: .current)
+      } catch {
+        die(error)
       }
     } else {
       var left = len
-      var buf = [UInt8](repeating: 0, count: DEF_BUF)
       while left > 0 {
         let l = Int(min(UInt64(DEF_BUF), left))
-        if fread(&buf, 1, l, fp) != l {
+        if readFully(fp, l).count != l {
           err(1, "cannot read buffer")
         }
         left -= UInt64(l)
@@ -505,22 +558,28 @@ struct BufferElement {
     _ = tcsetattr(STDOUT_FILENO, TCSANOW, &traw)
   }
 
-  func playback(_ fp : UnsafeMutablePointer<FILE>) -> Never {
-    var tsi = timespec()
-    var tso = timespec()
-    var lclock : time_t = 0
-    var pst = Darwin.stat()
+  func playback(_ fp : FileDescriptor) async -> Never {
+    // (seconds, nanoseconds) of the time of the last record that was shown, and of this one
+    var tsi = (sec: 0, nsec: 0)
+    var tso = (sec: 0, nsec: 0)
+    var lclock = 0
+    let reg = fp.isRegularFile
 
-    if fstat(fileno(fp), &pst) == -1 {
-      err(1, "fstat failed")
+    // the size of a regular file, to check the lengths in the records against
+    var size : Int64 = 0
+    if reg {
+      do {
+        size = try fp.seek(offset: 0, from: .end)
+        _ = try fp.seek(offset: 0, from: .start)
+      } catch {
+        die(error, "fstat failed")
+      }
     }
-    let reg = (pst.st_mode & S_IFMT) == S_IFREG
 
     var nread : Int64 = 0
     var save_len : Int64 = 0
-    while !reg || nread < Int64(pst.st_size) {
-      var stampx = stamp()
-      if fread(&stampx, MemoryLayout<stamp>.size, 1, fp) != 1 {
+    while !reg || nread < size {
+      guard var stampx = stamp(readFully(fp, stamp.size)) else {
         if reg {
           err(1, "reading playback header")
         } else {
@@ -528,17 +587,17 @@ struct BufferElement {
         }
       }
       swapstamp(&stampx)
-      save_len = Int64(MemoryLayout<stamp>.size)
+      save_len = Int64(stamp.size)
 
       // unsigned arithmetic, as the length is checked against what is left of the file
-      if reg && stampx.scr_len > UInt64(bitPattern: Int64(pst.st_size) - save_len) &- UInt64(bitPattern: nread) {
+      if reg && stampx.scr_len > UInt64(bitPattern: size - save_len) &- UInt64(bitPattern: nread) {
         errx(1, "invalid stamp")
       }
 
       save_len = save_len &+ Int64(bitPattern: stampx.scr_len)
-      var tclock = time_t(truncatingIfNeeded: stampx.scr_sec)
-      tso.tv_sec = time_t(truncatingIfNeeded: stampx.scr_sec)
-      tso.tv_nsec = Int(stampx.scr_usec &* 1000)
+      let tclock = Int(truncatingIfNeeded: stampx.scr_sec)
+      tso.sec = tclock
+      tso.nsec = Int(stampx.scr_usec &* 1000)
       if nread == 0 {
         tsi = tso
       }
@@ -546,7 +605,7 @@ struct BufferElement {
       switch ScrDirection(rawValue: stampx.scr_direction) {
       case .s:
         if !options.qflg {
-          print("Script started on \(String(cString: ctime(&tclock)))", terminator: "")
+          print("Script started on \(ctimeLine(tclock))", terminator: "")
         }
         tsi = tso
         consume(fp, stampx.scr_len, reg)
@@ -555,7 +614,7 @@ struct BufferElement {
       case .e:
         termreset()
         if !options.qflg {
-          print("\nScript done on \(String(cString: ctime(&tclock)))", terminator: "")
+          print("\nScript done on \(ctimeLine(tclock))", terminator: "")
         }
         consume(fp, stampx.scr_len, reg)
       case .i:
@@ -568,31 +627,30 @@ struct BufferElement {
             continue
           }
           if tclock - lclock > 0 {
-            var buf = [CChar](repeating: 0, count: DEF_BUF)
-            let l = strftime(&buf, buf.count, options.tstamp_fmt, localtime(&tclock))
-            _ = Darwin.write(STDOUT_FILENO, buf, l)
+            let when = POSIXtime(local: DateTime(tclock))?.formatted(options.tstamp_fmt) ?? ""
+            _ = try? FileDescriptor.standardOutput.writeAll(Array(when.utf8))
           }
           lclock = tclock
         } else {
-          tsi.tv_sec = tso.tv_sec - tsi.tv_sec
-          tsi.tv_nsec = tso.tv_nsec - tsi.tv_nsec
-          if tsi.tv_nsec < 0 {
-            tsi.tv_sec -= 1
-            tsi.tv_nsec += 1000000000
+          tsi.sec = tso.sec - tsi.sec
+          tsi.nsec = tso.nsec - tsi.nsec
+          if tsi.nsec < 0 {
+            tsi.sec -= 1
+            tsi.nsec += 1000000000
           }
-          if options.usesleep {
-            nanosleep(&tsi, nil)
+          if options.usesleep && (tsi.sec > 0 || (tsi.sec == 0 && tsi.nsec > 0)) {
+            try? await Task.sleep(for: .seconds(tsi.sec) + .nanoseconds(tsi.nsec))
           }
           tsi = tso
         }
-        var buf = [UInt8](repeating: 0, count: DEF_BUF)
         var left = stampx.scr_len
         while left > 0 {
           let l = Int(min(UInt64(DEF_BUF), left))
-          if fread(&buf, 1, l, fp) != l {
+          let data = readFully(fp, l)
+          if data.count != l {
             err(1, "cannot read buffer")
           }
-          _ = Darwin.write(STDOUT_FILENO, buf, l)
+          _ = try? FileDescriptor.standardOutput.writeAll(data)
           left -= UInt64(l)
         }
       default:
@@ -600,7 +658,7 @@ struct BufferElement {
       }
       nread = nread &+ save_len
     }
-    fclose(fp)
+    try? fp.close()
     exit(0)
   }
 }
