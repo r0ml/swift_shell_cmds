@@ -30,48 +30,50 @@
  */
 
 import CMigration
+import Synchronization
 
-import Darwin
+/// What the signal handlers and the cleanup need to know about the lock that is held.
+struct LockState {
+  /// -k: leave the lock file in place when finished (the lock itself is let go of).
+  var keep = false
+  /// The descriptor the lock is held through.
+  var descriptor: Int32 = -1
+  /// The name of the lock file; nil when locking a descriptor that was handed to lockf.
+  var name: String? = nil
+}
 
-nonisolated(unsafe) var keep = false
-nonisolated(unsafe) var lockfd : Int32 = -1
-/// The name of the lock file, as a C string because the signal handlers use it.  Nil when locking a descriptor.
-nonisolated(unsafe) var lockname : UnsafeMutablePointer<CChar>? = nil
-
-/// Set once the time allowed for getting the lock has run out.
-nonisolated(unsafe) var timedOut = false
-/// True while the lock is being waited for; the timer thread runs for as long as it is.
-nonisolated(unsafe) var acquiring = false
-nonisolated(unsafe) var timeoutTarget = pthread_self()
-nonisolated(unsafe) var timeoutSeconds = 0
-nonisolated(unsafe) var timerThread : pthread_t? = nil
-nonisolated(unsafe) var savedMask = sigset_t()
-nonisolated(unsafe) var workerBody : (() -> Void)? = nil
+let lockState = Mutex(LockState())
 
 /// SIGTERM: let go of the lock, then die of the signal.  The command is left running.
 func killed(_ sig: Int32) {
   cleanup()
-  signal(sig, SIG_DFL)
-  if kill(getpid(), sig) == -1 {
-    err(Int(EX_OSERR), "kill failed")
+  Signal(sig).install(.default)
+  do {
+    try Signal(sig).send(to: processId)
+  } catch {
+    warnc(error.code, "kill failed")
+    exit(ExitStatus.osError)
   }
 }
 
+/// Gives up the lock: removes the lock file, or (with -k) leaves it and unlocks it.
 func cleanup() {
-  guard let name = lockname else { return }
-  if keep {
-    flock(lockfd, LOCK_UN)
+  let state = lockState.withLock { $0 }
+  guard let name = state.name else { return }
+  if state.keep {
+    try? FileDescriptor(rawValue: state.descriptor).unlock()
   } else {
-    unlink(name)
+    try? FilePath(name).removeFile()
   }
 }
 
 @main final class lockf : ShellCommand {
+
   struct CommandOptions {
-    var flags: Int32 = O_CREAT | O_RDONLY
+    var create = true
+    var writeOnly = false
     var waitsec: Int = -1
     var silent = false
-
     var args : [String] = []
   }
 
@@ -84,32 +86,30 @@ func cleanup() {
     while let (ch, optarg) = try usageError(go.getopt) {
       switch ch {
       case "k":
-          keep = true
+        lockState.withLock { $0.keep = true }
       case "n":
-          opts.flags &= ~O_CREAT
+        opts.create = false
       case "s":
-          opts.silent = true
+        opts.silent = true
       case "t":
         // a whole decimal number that isn't negative
-        var endptr: UnsafeMutablePointer<CChar>?
-        opts.waitsec = optarg.withCString { Int(strtol($0, &endptr, 10)) }
-        if optarg.isEmpty || endptr?.pointee != 0 || opts.waitsec < 0 {
-          errx(Int(EX_USAGE), "invalid timeout \"\(optarg)\"")
+        guard let seconds = parseSignedDecimal(optarg), seconds >= 0 else {
+          errx(ExitStatus.usage, "invalid timeout \"\(optarg)\"")
         }
+        opts.waitsec = seconds
       case "w":
-          opts.flags = (opts.flags & ~O_RDONLY) | O_WRONLY
+        opts.writeOnly = true
       default:
-        throw CmdErr(Int(EX_USAGE))
+        throw CmdErr(ExitStatus.usage)
       }
     }
 
     opts.args = go.remaining
-
     if opts.args.isEmpty {
-      throw CmdErr(Int(EX_USAGE))
+      throw CmdErr(ExitStatus.usage)
     }
-    if opts.args.count == 1 && parseDescriptor(opts.args[0]) == nil {
-      throw CmdErr(Int(EX_USAGE), "Expected fd, got '\(opts.args[0])'")
+    if opts.args.count == 1 && parseSignedDecimal(opts.args[0]) == nil {
+      throw CmdErr(ExitStatus.usage, "Expected fd, got '\(opts.args[0])'")
     }
     return opts
   }
@@ -119,15 +119,8 @@ func cleanup() {
     do {
       return try f()
     } catch {
-      throw CmdErr(Int(EX_USAGE), error.message)
+      throw CmdErr(ExitStatus.usage, error.message)
     }
-  }
-
-  /// The number in a whole decimal string (strtol accepts leading white space and a sign).
-  func parseDescriptor(_ arg: String) -> Int? {
-    var endptr: UnsafeMutablePointer<CChar>?
-    let fd = arg.withCString { Int(strtol($0, &endptr, 10)) }
-    return arg.isEmpty || endptr?.pointee != 0 ? nil : fd
   }
 
   var usage = """
@@ -139,191 +132,143 @@ func cleanup() {
     var opts = options!
 
     if opts.args.count == 1 {
-      lockDescriptor(opts)
+      await lockDescriptor(opts)
       return
     }
 
     let name = opts.args.removeFirst()
-    lockname = strdup(name)
+    let keep = lockState.withLock { $0.keep }
+    let deadline = opts.waitsec > 0 ? ContinuousClock.now + .seconds(opts.waitsec) : nil
+    lockState.withLock { $0.name = name }
 
-    onWorkerThread {
-      self.startTimer(opts.waitsec)
-      lockfd = self.acquire_lock(name, opts.flags | O_NONBLOCK)
-      while lockfd == -1 && !timedOut && opts.waitsec != 0 {
-        if keep {
-          lockfd = self.acquire_lock(name, opts.flags)
-        } else {
-          self.wait_for_lock(name)
-          lockfd = self.acquire_lock(name, opts.flags | O_NONBLOCK)
-        }
+    var fd = acquire_lock(name, opts, wait: false)
+    while fd == nil && opts.waitsec != 0 {
+      if let deadline {
+        // with a time limit, keep trying until it is up
+        if ContinuousClock.now >= deadline { break }
+        try? await Task.sleep(for: .milliseconds(10))
+        fd = acquire_lock(name, opts, wait: false)
+      } else if keep {
+        fd = acquire_lock(name, opts, wait: true)
+      } else {
+        wait_for_lock(name)
+        fd = acquire_lock(name, opts, wait: false)
       }
-      self.stopTimer()
     }
 
-    if lockfd == -1 {
+    guard let fd else {
+      lockState.withLock { $0.name = nil }
       if opts.silent {
-        exit(EX_TEMPFAIL)
+        exit(ExitStatus.tempFail)
       }
-      errx(Int(EX_TEMPFAIL), "\(name): already locked")
+      errx(ExitStatus.tempFail, "\(name): already locked")
     }
-
-    if atexit( { cleanup() } ) == -1 {
-      err(Int(EX_OSERR), "atexit failed")
-    }
+    lockState.withLock { $0.descriptor = fd.rawValue }
+    // whatever way this ends, the lock file is removed (or unlocked) on the way out
+    defer { cleanup() }
 
     // SIGINT and SIGQUIT are left to the command; a handler (rather than SIG_IGN) keeps it from inheriting that
-    signal(SIGINT, { _ in })
-    signal(SIGQUIT, { _ in })
-    signal(SIGTERM, { killed($0) })
+    Signal.interrupt.install(.handler({ _ in }))
+    Signal.quit.install(.handler({ _ in }))
+    Signal.terminate.install(.handler({ killed($0) }))
 
-    let status = await runCommandUnderLock(opts.args)
-    let r = WIFEXITED(status) ? WEXITSTATUS(status) : EX_SOFTWARE
-    if r != 0 { throw CmdErr(Int(r) ) }
+    let status = try await runCommandUnderLock(opts.args)
+    let r = WIFEXITED(status) ? Int(WEXITSTATUS(status)) : ExitStatus.software
+    if r != 0 { throw CmdErr(r) }
   }
 
   // MARK: locking
 
   /// With a single operand, lock the file descriptor of that number and leave it locked: the lock belongs to the
   /// open file, so whoever else has the descriptor open keeps it after lockf exits.
-  func lockDescriptor(_ opts: CommandOptions) {
+  func lockDescriptor(_ opts: CommandOptions) async {
     let arg = opts.args[0]
-    let fd = parseDescriptor(arg) ?? -1
-
+    let fd = Int32(truncatingIfNeeded: parseSignedDecimal(arg) ?? -1)
+    let deadline = opts.waitsec > 0 ? ContinuousClock.now + .seconds(opts.waitsec) : nil
     var locked = false
-    onWorkerThread {
-      self.startTimer(opts.waitsec)
-      while !locked && !timedOut {
-        let how = opts.waitsec == 0 ? LOCK_EX | LOCK_NB : LOCK_EX
-        if flock(Int32(truncatingIfNeeded: fd), how) == 0 {
-          locked = true
-        } else if errno == EWOULDBLOCK {
-          break
-        } else if errno != EINTR {
-          let e = errno
-          self.stopTimer()
-          errno = e
-          err(Int(EX_CANTCREAT), "cannot lock fd \(fd)")
-        }
+
+    while !locked {
+      // blocking only when there is neither a time limit nor a refusal to wait
+      let wait = deadline == nil && opts.waitsec != 0
+      do {
+        locked = try FileDescriptor(rawValue: fd).lock(wait: wait)
+      } catch {
+        warnc(error.code, "cannot lock fd \(fd)")
+        exit(ExitStatus.cantCreate)
       }
-      self.stopTimer()
+      if !locked {
+        guard let deadline, ContinuousClock.now < deadline else { break }
+        try? await Task.sleep(for: .milliseconds(10))
+      }
     }
 
     if !locked {
       if opts.silent {
-        exit(EX_TEMPFAIL)
+        exit(ExitStatus.tempFail)
       }
-      errx(Int(EX_TEMPFAIL), "\(arg): already locked")
+      errx(ExitStatus.tempFail, "\(arg): already locked")
     }
   }
 
-  /// Runs `body` on a thread of its own and waits for it.  A wait for a lock is cut short by a signal sent to the
-  /// thread that is waiting, and (unlike the threads that run async code) such a thread can be sent one.
-  func onWorkerThread(_ body: @escaping () -> Void) {
-    workerBody = body
-    var thread: pthread_t? = nil
-    pthread_create(&thread, nil, { _ in
-      workerBody?()
-      return nil
-    }, nil)
-    if let thread {
-      pthread_join(thread, nil)
-    }
-  }
-
-  /// Allow `seconds` for the lock to be acquired (none if it isn't positive).  The signal that interrupts the wait is
-  /// sent to this thread by a helper thread, because a signal for the process could land on any thread.
-  func startTimer(_ seconds: Int) {
-    timedOut = false
-    guard seconds > 0 else { return }
-    var act = sigaction()
-    act.__sigaction_u.__sa_handler = { _ in }
-    sigemptyset(&act.sa_mask)
-    act.sa_flags = 0     // no SA_RESTART: the wait has to fail with EINTR
-    sigaction(SIGALRM, &act, nil)
-
-    // a thread made by the thread that runs async code starts with SIGALRM blocked
-    var alarm = sigset_t()
-    sigemptyset(&alarm)
-    sigaddset(&alarm, SIGALRM)
-    pthread_sigmask(SIG_UNBLOCK, &alarm, &savedMask)
-
-    timeoutTarget = pthread_self()
-    timeoutSeconds = seconds
-    acquiring = true
-    var thread = pthread_t(bitPattern: 0)
-    pthread_create(&thread, nil, { _ in
-      var start = timespec()
-      clock_gettime(CLOCK_MONOTONIC, &start)
-      while acquiring {
-        usleep(10_000)
-        var now = timespec()
-        clock_gettime(CLOCK_MONOTONIC, &now)
-        let elapsed = now.tv_sec - start.tv_sec
-        if elapsed >= timeoutSeconds {
-          timedOut = true
-          // keep trying: the first one may arrive just before the wait begins
-          pthread_kill(timeoutTarget, SIGALRM)
-        }
+  /// Opens the lock file, which locks it.  Returns nil if it is locked by someone else (when `wait` is false,
+  /// that is at once; otherwise the open waits until the lock is free).
+  func acquire_lock(_ name: String, _ opts: CommandOptions, wait: Bool) -> FileDescriptor? {
+    var flags: FileDescriptor.OpenOptions = [.exclusiveLock]
+    if opts.create { flags.insert(.create) }
+    if !wait { flags.insert(.nonBlocking) }
+    do {
+      return try FileDescriptor.open(FilePath(name), opts.writeOnly ? .writeOnly : .readOnly, options: flags,
+                                     permissions: FilePermissions(rawValue: 0o666))
+    } catch let error as Errno {
+      if error == .resourceTemporarilyUnavailable || error == .interrupted {
+        return nil
+      } else if error == .noSuchFileOrDirectory && !opts.create {
+        warnc(error.rawValue, name)
+        exit(ExitStatus.unavailable)
       }
-      return nil
-    }, nil)
-    timerThread = thread
-  }
-
-  func stopTimer() {
-    guard acquiring, let t = timerThread else { return }
-    acquiring = false
-    pthread_join(t, nil)
-    timerThread = nil
-    pthread_sigmask(SIG_SETMASK, &savedMask, nil)
-  }
-
-  func acquire_lock(_ name: String, _ flags: Int32) -> Int32 {
-    let fd = open(name, O_EXLOCK|flags, 0o666)
-    if fd == -1 {
-      if errno == EAGAIN || errno == EINTR {
-        return -1
-      } else if errno == ENOENT && (flags & O_CREAT) == 0 {
-        err(Int(EX_UNAVAILABLE), name)
-      }
-      err(Int(EX_CANTCREAT), "cannot open \(name)")
+      warnc(error.rawValue, "cannot open \(name)")
+      exit(ExitStatus.cantCreate)
+    } catch {
+      errx(ExitStatus.cantCreate, "cannot open \(name): \(error)")
     }
-    return fd
   }
 
   /// Waits until the lock is free, without taking it.
   func wait_for_lock(_ name: String) {
-    let fd = open(name, O_RDONLY|O_EXLOCK, 0o666)
-    if fd == -1 {
-      if errno == ENOENT || errno == EINTR {
+    do {
+      try FileDescriptor.open(FilePath(name), .readOnly, options: [.exclusiveLock]).close()
+    } catch let error as Errno {
+      if error == .noSuchFileOrDirectory || error == .interrupted {
         return
       }
-      err(Int(EX_CANTCREAT), "cannot open \(name)")
+      warnc(error.rawValue, "cannot open \(name)")
+      exit(ExitStatus.cantCreate)
+    } catch {
+      errx(ExitStatus.cantCreate, "cannot open \(name): \(error)")
     }
-    close(fd)
   }
 
   // MARK: running the command
 
   /// Runs the command with the standard streams passed along, and returns its wait status.
-  func runCommandUnderLock(_ args : [String]) async -> Int32 {
+  func runCommandUnderLock(_ args : [String]) async throws(CmdErr) -> Int32 {
     let cmd = args[0]
     guard let path = searchPath(for: cmd) else {
-      failToRun(cmd, ENOENT)
+      throw failToRun(cmd, Errno.noSuchFileOrDirectory.rawValue)
     }
     do {
       let result = try await DarwinProcess().run(path, withStdin: FileDescriptor.standardInput, args: Array(args.dropFirst()),
                                                  output: (.standardOutput, .standardError))
       return result.rawStatus
     } catch let e as POSIXErrno {
-      failToRun(cmd, e.code)
+      throw failToRun(cmd, e.code)
     } catch {
-      failToRun(cmd, EINVAL)
+      throw failToRun(cmd, Errno.invalidArgument.rawValue)
     }
   }
 
   /// The command could not be started.
-  func failToRun(_ cmd: String, _ code: Int32) -> Never {
-    errx(1, "\(cmd): \(String(cString: strerror(code)))")
+  func failToRun(_ cmd: String, _ code: Int32) -> CmdErr {
+    CmdErr(1, "\(cmd): \(Errno(rawValue: code).description)")
   }
 }

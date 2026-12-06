@@ -174,15 +174,7 @@ import CMigration
 
   /// Accepts what strtol(3) does for base 10 (leading white space, a sign, digits) and that the value fits in a pid_t.
   func parsePid(_ s: String) -> Int32? {
-    var u = Substring(s).utf8.drop { $0 == 0x20 || ($0 >= 0x09 && $0 <= 0x0d) }
-    var negative = false
-    if let c = u.first, c == 0x2b || c == 0x2d {
-      negative = c == 0x2d
-      u = u.dropFirst()
-    }
-    guard !u.isEmpty, u.allSatisfy(isASCIIDigit) else { return nil }
-    guard let magnitude = Int(String(Substring(u))) else { return nil }
-    return Int32(exactly: negative ? -magnitude : magnitude)
+    parseSignedDecimal(s).flatMap { Int32(exactly: $0) }
   }
 
   func print_signum(_ numsig: Int32) {
