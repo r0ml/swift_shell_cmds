@@ -35,12 +35,6 @@
 
 import CMigration
 
-import Darwin
-
-/// MB_CUR_MAX: the longest multibyte character in the current locale
-var MB_CUR_MAX: Int { Int(___mb_cur_max()) }
-
-
 extension hexdump {
   func conv_c(pr: inout PR, bp: Int, bufsize: Int) {
     var str: String?
@@ -54,15 +48,6 @@ extension hexdump {
     }
   }
 
-  /// What the C library's mbrtowc makes of the bytes: the length of the character, 0 for a NUL, -1 for bytes that are
-  /// not a character, and -2 for the start of one that is not complete.  (The next step takes this over.)
-  func decodeMultibyte(_ wc: inout wchar_t, _ bytes: [UInt8], _ state: inout mbstate_t) -> Int {
-    bytes.withUnsafeBufferPointer { b in
-      guard let base = b.baseAddress else { return -2 }
-      return base.withMemoryRebound(to: CChar.self, capacity: b.count) { mbrtowc(&wc, $0, b.count, &state) }
-    }
-  }
-  
   func sub_conv_c(_ pr: inout PR, _ offset: Int, _ bufsizeIn: Int, _ str: inout String?) -> Bool {
     var bufsize = bufsizeIn
     
@@ -103,10 +88,10 @@ extension hexdump {
     }
     
     var converr = false
-    var wc: wchar_t = 0
+    var wc: UInt32 = 0
     var clen = 0
     
-    if odmode && Int(MB_CUR_MAX) > 1 {
+    if odmode && maxCharacterLength > 1 {
       var oclen = 0
       // the bytes that are being looked at: those of the block, and then (if they end in the middle of a character)
       // the ones that come after
@@ -115,18 +100,20 @@ extension hexdump {
       var peeked = false
       
       retry: while true {
-        clen = decodeMultibyte(&wc, window, &pr.mbstate)
+        let decoded = decodeUTF8(window, &pr.mbstate)
+        clen = decoded.length
+        wc = decoded.scalar
         if clen == 0 {
           clen = 1
           break
         } else if clen == -1 || (clen == -2 && peeked) {
           // invalid sequence, or incomplete even after looking ahead: treat the byte as itself
-          pr.mbstate = mbstate_t()
+          pr.mbstate = MultibyteState()
           if peeked {
             oclen = 0
             window = original
           }
-          wc = wchar_t(window.first ?? 0)
+          wc = UInt32(window.first ?? 0)
           clen = 1
           converr = true
           break
@@ -134,7 +121,7 @@ extension hexdump {
           // incomplete character: look ahead to see if it can be completed
           oclen = bufsize
           original = window
-          window = peek(Int(MB_CUR_MAX))
+          window = peek(maxCharacterLength)
           bufsize = window.count
           peeked = true
           continue retry
@@ -143,22 +130,22 @@ extension hexdump {
       }
       clen += oclen
     } else {
-      wc = wchar_t(pp)
+      wc = UInt32(pp)
       clen = 1
     }
     
-    if !converr && iswprint(wc) != 0 {
+    if !converr && isPrintableCharacter(wc) {
       if !odmode {
         pr.fmt.replaceSubrange(pr.cchar...pr.cchar, with: "c")
         // (the byte is written as it is: the C library does that for %c, in any locale)
         put(formatText(pr.fmt, [UInt8(truncatingIfNeeded: wc)], character: true))
       } else {
         pr.fmt.replaceSubrange(pr.cchar...pr.cchar, with: "C")
-        let width = Int(wcwidth(wc))
+        let width = columnWidth(wc)
         let pad = max(3 - width, 0)
         // the padding, and the character as the locale writes it (UTF-8, where there are multibyte characters)
         put(String(repeating: " ", count: pad))
-        put(Unicode.Scalar(UInt32(truncatingIfNeeded: wc)).map { String($0) } ?? "")
+        put(Unicode.Scalar(wc).map { String($0) } ?? "")
         pr.mbleft = clen - 1
       }
       return false
@@ -187,7 +174,7 @@ extension hexdump {
     } else if odmode && p == 0x20 {
       pr.fmt.replaceSubrange(pr.cchar...pr.cchar, with: "s")
       emit(" sp")
-    } else if isprint(Int32(p)) != 0 {
+    } else if isPrintableCharacter(UInt32(p)) {
       pr.fmt.replaceSubrange(pr.cchar...pr.cchar, with: "c")
       // (the byte goes out as itself)
       put(formatText(pr.fmt, [p], character: true))

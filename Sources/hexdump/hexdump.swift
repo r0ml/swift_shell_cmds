@@ -35,8 +35,6 @@
 
 import CMigration
 
-import Darwin
-
 /*
 struct prOptions : OptionSet {
   let rawValue: UInt8
@@ -78,7 +76,7 @@ class PR {
     var fmt: String!
   var nospace: Bool = false
     var mbleft: Int = 0
-  var mbstate = mbstate_t()
+  var mbstate = MultibyteState()
 }
 
 struct fuOptions : OptionSet {
