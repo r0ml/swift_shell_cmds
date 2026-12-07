@@ -37,32 +37,71 @@ import CMigration
 
 import Darwin
 
-/// Set by the handler of SIGINFO: a report of the times so far is asked for.
-nonisolated(unsafe) var siginfo_recvd: sig_atomic_t = 0
-/// Cleared once the command has ended.
-nonisolated(unsafe) var child_running: sig_atomic_t = 1
-nonisolated(unsafe) var childPid: pid_t = -1
-/// The thread that waits for the command.  A signal for the process can be taken by any thread, but only the
-/// thread that waits is interrupted by it, so a handler that runs elsewhere passes SIGINFO on.
-nonisolated(unsafe) var waitingThread: pthread_t? = nil
-nonisolated(unsafe) var waitBody: (() -> Void)? = nil
+/// How the times are written: the form chosen with the options, and the decimal point of the locale.
+struct TimeFormat: Sendable {
+  var pflag = false
+  var hflag = false
+  var decimal_point = "."
 
-func siginfo(_ sig: Int32) {
-  siginfo_recvd = 1
-  if let t = waitingThread, pthread_equal(pthread_self(), t) == 0 {
-    pthread_kill(t, SIGINFO)
+  /// A number in a field of at least `width` characters, filled in front with `fill`.
+  func field(_ value: Int, _ width: Int, _ fill: Character = " ") -> String {
+    let text = String(value)
+    return String(repeating: fill, count: max(0, width - text.count)) + text
   }
-}
 
-/// If the process is still running, forward the signal which should have terminated us, which will then propagate
-/// back up via child wait status while still reporting.  If we can't kill(2) it, we'll just fall through to
-/// re-raising the signal and hoping for the best.
-func forward_signal_handler(_ sig: Int32) {
-  if childPid != -1 && child_running != 0 && kill(childPid, sig) == 0 {
-    return
+  /// Writes at once (what is written to a file by this command is not buffered).
+  func put(_ text: String, _ out: FileDescriptor) {
+    _ = try? out.writeAll(Array(text.utf8))
   }
-  signal(sig, SIG_DFL)
-  raise(sig)
+
+  func humantime(_ out: FileDescriptor, _ secs: Int, _ centisec: Int) {
+    var sec = secs
+    let days = sec / (60 * 60 * 24)
+    sec %= 60 * 60 * 24
+    let hrs = sec / (60 * 60)
+    sec %= 60 * 60
+    let mins = sec / 60
+    sec %= 60
+
+    put("\t", out)
+    if days != 0 {
+      put("\(days)d", out)
+    }
+    if hrs != 0 {
+      put("\(hrs)h", out)
+    }
+    if mins != 0 {
+      put("\(mins)m", out)
+    }
+    put("\(sec)\(decimal_point)\(field(centisec, 2, "0"))s", out)
+  }
+
+  func showtime(_ out: FileDescriptor, _ elapsed: Duration, _ ru: rusage) {
+    let parts = elapsed.components
+    // (a centisecond is 10^16 attoseconds)
+    let real = Int(parts.seconds), realCenti = Int(parts.attoseconds / 10_000_000_000_000_000)
+    let user = Int(ru.ru_utime.tv_sec), userCenti = Int(ru.ru_utime.tv_usec) / 10000
+    let sys = Int(ru.ru_stime.tv_sec), sysCenti = Int(ru.ru_stime.tv_usec) / 10000
+
+    if pflag {
+      /* POSIX wants output that must look like "real %f\nuser %f\nsys %f\n" and requires at least two digits after the
+         radix. */
+      put("real \(real)\(decimal_point)\(field(realCenti, 2, "0"))\n", out)
+      put("user \(user)\(decimal_point)\(field(userCenti, 2, "0"))\n", out)
+      put("sys \(sys)\(decimal_point)\(field(sysCenti, 2, "0"))\n", out)
+    } else if hflag {
+      humantime(out, real, realCenti)
+      put(" real\t", out)
+      humantime(out, user, userCenti)
+      put(" user\t", out)
+      humantime(out, sys, sysCenti)
+      put(" sys\n", out)
+    } else {
+      put("\(field(real, 9))\(decimal_point)\(field(realCenti, 2, "0")) real ", out)
+      put("\(field(user, 9))\(decimal_point)\(field(userCenti, 2, "0")) user ", out)
+      put("\(field(sys, 9))\(decimal_point)\(field(sysCenti, 2, "0")) sys\n", out)
+    }
+  }
 }
 
 @main final class time : ShellCommand {
@@ -79,8 +118,8 @@ func forward_signal_handler(_ sig: Int32) {
 
   var options : CommandOptions!
 
-  /// The decimal point of the locale.
-  var decimal_point = "."
+  /// How the times are written.
+  var format = TimeFormat()
 
   let usage = "usage: time [-al] [-h | -p] [-o file] utility [argument ...]"
 
@@ -110,16 +149,6 @@ func forward_signal_handler(_ sig: Int32) {
 
   // MARK: output
 
-  /// A number in a field of at least `width` characters, filled in front with `fill`.
-  func field(_ value: Int, _ width: Int, _ fill: Character = " ") -> String {
-    let text = String(value)
-    return String(repeating: fill, count: max(0, width - text.count)) + text
-  }
-
-  func put(_ text: String, _ out: UnsafeMutablePointer<FILE>) {
-    fputs(text, out)
-  }
-
   /// Return the frequency of the kernel's statistics clock.
   func getstathz() -> Int {
     var clockrate = clockinfo()
@@ -130,63 +159,9 @@ func forward_signal_handler(_ sig: Int32) {
     return Int(clockrate.stathz)
   }
 
-  func humantime(_ out: UnsafeMutablePointer<FILE>, _ secs: Int, _ centisec: Int) {
-    var sec = secs
-    let days = sec / (60 * 60 * 24)
-    sec %= 60 * 60 * 24
-    let hrs = sec / (60 * 60)
-    sec %= 60 * 60
-    let mins = sec / 60
-    sec %= 60
-
-    put("\t", out)
-    if days != 0 {
-      put("\(days)d", out)
-    }
-    if hrs != 0 {
-      put("\(hrs)h", out)
-    }
-    if mins != 0 {
-      put("\(mins)m", out)
-    }
-    put("\(sec)\(decimal_point)\(field(centisec, 2, "0"))s", out)
-  }
-
-  func showtime(_ out: UnsafeMutablePointer<FILE>, _ before: timespec, _ after: inout timespec, _ ru: rusage) {
-    after.tv_sec -= before.tv_sec
-    after.tv_nsec -= before.tv_nsec
-    if after.tv_nsec < 0 {
-      after.tv_sec -= 1
-      after.tv_nsec += 1000000000
-    }
-
-    let real = Int(after.tv_sec), realCenti = after.tv_nsec / 10000000
-    let user = Int(ru.ru_utime.tv_sec), userCenti = Int(ru.ru_utime.tv_usec) / 10000
-    let sys = Int(ru.ru_stime.tv_sec), sysCenti = Int(ru.ru_stime.tv_usec) / 10000
-
-    if options.pflag {
-      /* POSIX wants output that must look like "real %f\nuser %f\nsys %f\n" and requires at least two digits after the
-         radix. */
-      put("real \(real)\(decimal_point)\(field(realCenti, 2, "0"))\n", out)
-      put("user \(user)\(decimal_point)\(field(userCenti, 2, "0"))\n", out)
-      put("sys \(sys)\(decimal_point)\(field(sysCenti, 2, "0"))\n", out)
-    } else if options.hflag {
-      humantime(out, real, realCenti)
-      put(" real\t", out)
-      humantime(out, user, userCenti)
-      put(" user\t", out)
-      humantime(out, sys, sysCenti)
-      put(" sys\n", out)
-    } else {
-      put("\(field(real, 9))\(decimal_point)\(field(realCenti, 2, "0")) real ", out)
-      put("\(field(user, 9))\(decimal_point)\(field(userCenti, 2, "0")) user ", out)
-      put("\(field(sys, 9))\(decimal_point)\(field(sysCenti, 2, "0")) sys\n", out)
-    }
-  }
-
   // MARK: running the command
 
-  func runCommand() throws(CmdErr) {
+  func runCommand() async throws(CmdErr) {
     let o = options!
     if o.args.isEmpty {
       return
@@ -194,16 +169,22 @@ func forward_signal_handler(_ sig: Int32) {
 
     setlocale(LC_NUMERIC, "")
     if let point = localeconv()?.pointee.decimal_point, point.pointee != 0 {
-      decimal_point = String(UnicodeScalar(UInt8(bitPattern: point.pointee)))
+      format.decimal_point = String(UnicodeScalar(UInt8(bitPattern: point.pointee)))
     }
+    format.pflag = o.pflag
+    format.hflag = o.hflag
+    let format = self.format
 
-    var out = stderr
+    var out = FileDescriptor.standardError
     if let ofn = o.ofn {
-      guard let f = fopen(ofn, o.aflag ? "ae" : "we") else {
-        err(1, ofn)
+      do {
+        out = try FileDescriptor.open(FilePath(ofn), .writeOnly,
+                                      options: [.create, o.aflag ? .append : .truncate, .closeOnExec],
+                                      permissions: [.ownerReadWrite, .groupReadWrite, .otherReadWrite])
+      } catch {
+        warnc((error as? Errno)?.rawValue ?? Errno.ioError.rawValue, ofn)
+        throw CmdErr(1)
       }
-      out = f
-      setvbuf(out, nil, _IONBF, 0)
     }
 
     // Checked in advance to avoid disturbing our measurements with extra syscall trips.
@@ -216,41 +197,54 @@ func forward_signal_handler(_ sig: Int32) {
       sigquitIgnored = unsafeBitCast(osa.__sigaction_u.__sa_handler, to: Int.self) == 1
     }
 
-    var before_ts = timespec()
-    var after = timespec()
-    if clock_gettime(CLOCK_MONOTONIC, &before_ts) != 0 {
-      err(1, "clock_gettime")
-    }
+    let clock = ContinuousClock()
+    let before = clock.now
     // NB: Don't add anything between these two lines -- measurement is happening now.
     var status: Int32 = 0
     var spawnFailure: Int32 = 0
+    var childPid: pid_t = -1
+    var after = before
     if let pid = startChild(o.args, failure: &spawnFailure) {
       childPid = pid
 
-      // Let the child handle signals that normally exit, unless they were inherited as ignored.
-      if !sigintIgnored {
-        signal(SIGINT, forward_signal_handler)
+      // Let the child handle signals that normally exit, unless they were inherited as ignored: they are passed on
+      // to it (if that can't be done, this process gets them as they come).  While the command is waited for,
+      // SIGINFO asks for the times so far.
+      var watchers: [Task<Void, Never>] = []
+      for (number, ignored) in [(SIGINT, sigintIgnored), (SIGQUIT, sigquitIgnored)] where !ignored {
+        let signal = Signal(number)
+        let arrivals = signal.notifications()
+        watchers.append(Task {
+          for await _ in arrivals {
+            do {
+              try signal.send(to: pid)
+            } catch {
+              signal.install(.default)
+              signal.raiseHere()
+            }
+          }
+        })
       }
-      if !sigquitIgnored {
-        signal(SIGQUIT, forward_signal_handler)
-      }
-      siginfo_recvd = 0
-      signal(SIGINFO, siginfo)
-      siginterrupt(SIGINFO, 1)
+      let requests = Signal.information.notifications()
+      watchers.append(Task {
+        for await _ in requests {
+          let elapsed = clock.now - before
+          var ru = rusage()
+          getrusage(RUSAGE_CHILDREN, &ru)
+          format.showtime(FileDescriptor.standardOutput, elapsed, ru)
+        }
+      })
 
-      waitForChild(pid, before: before_ts)
+      await waitForChild(pid)
+      // NB: Don't add anything between the end of the wait and this line -- measurement is happening now.
+      after = clock.now
+      for watcher in watchers { watcher.cancel() }
     } else {
       // what the child would have said when the command could not be run, and how it would have ended
       let name = o.args[0]
       warnc(spawnFailure, name)
       status = (spawnFailure == ENOENT ? 127 : 126) << 8
-    }
-
-    /*
-     * minimize what's added between these statements to preserve the accuracy of the time measurement.
-     */
-    if clock_gettime(CLOCK_MONOTONIC, &after) != 0 {
-      err(1, "clock_gettime")
+      after = clock.now
     }
 
     var ru = rusage()
@@ -269,7 +263,7 @@ func forward_signal_handler(_ sig: Int32) {
       warnx("command terminated abnormally")
     }
     let exitonsig = (status & 0x7f) != 0 && (status & 0x7f) != 0x7f ? status & 0x7f : 0
-    showtime(out, before_ts, &after, ru)
+    format.showtime(out, after - before, ru)
     if o.lflag {
       let hz = getstathz()
       var ticks = UInt(truncatingIfNeeded: hz * (Int(ru.ru_utime.tv_sec) + Int(ru.ru_stime.tv_sec)) +
@@ -281,7 +275,7 @@ func forward_signal_handler(_ sig: Int32) {
       }
 
       func line(_ value: Int, _ text: String) {
-        put("\(field(value, 20))  \(text)\n", out)
+        format.put("\(format.field(value, 20))  \(text)\n", out)
       }
       func perTick(_ value: Int) -> Int { Int(bitPattern: UInt(bitPattern: value) / ticks) }
 
@@ -356,40 +350,13 @@ func forward_signal_handler(_ sig: Int32) {
     return pid
   }
 
-  /// Waits for the command to be over (without taking it away, so that what it used can still be asked for),
-  /// showing the times so far whenever SIGINFO says to.
-  func waitForChild(_ pid: pid_t, before: timespec) {
-    waitBody = {
-      while child_running != 0 {
-        if siginfo_recvd != 0 {
-          siginfo_recvd = 0
-          var after = timespec()
-          if clock_gettime(CLOCK_MONOTONIC, &after) != 0 {
-            err(1, "clock_gettime")
-          }
-          var ru = rusage()
-          getrusage(RUSAGE_CHILDREN, &ru)
-          self.showtime(stdout, before, &after, ru)
-        }
-        var info = siginfo_t()
-        if waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) == 0 {
-          child_running = 0
-        }
+  /// Waits for the command to be over (without taking it away, so that what it used can still be asked for).
+  func waitForChild(_ pid: pid_t) async {
+    await Task.detached {
+      var info = siginfo_t()
+      while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) != 0 {
+        if errno != EINTR { break }
       }
-    }
-    var thread: pthread_t? = nil
-    pthread_create(&thread, nil, { _ in
-      // a thread made by a thread that runs async code can start with the signal blocked
-      var info = sigset_t()
-      sigemptyset(&info)
-      sigaddset(&info, SIGINFO)
-      pthread_sigmask(SIG_UNBLOCK, &info, nil)
-      waitingThread = pthread_self()
-      waitBody?()
-      return nil
-    }, nil)
-    if let thread {
-      pthread_join(thread, nil)
-    }
+    }.value
   }
 }
