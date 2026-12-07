@@ -38,11 +38,13 @@
 
 import CMigration
 
-import Darwin
 
 /// The text of the arguments are bytes: they may not be anything in particular, and are passed on as they are (to the
 /// first NUL, as C strings are).
 typealias Bytes = [UInt8]
+
+/// The end of the input, as `getc` says it (`EOF`).
+let EOF: Int32 = -1
 
 func cstring(_ b: Bytes) -> Bytes {
   if let nul = b.firstIndex(of: 0) { return Array(b[..<nul]) }
@@ -131,7 +133,7 @@ struct ByteReader {
   var utilityName: String { base.isEmpty ? "(null)" : text(base[0]) }
 
   // The processes that were started.
-  var childpids = [pid_t]()
+  var childpids = [Int32]()
   var curprocs = 0
 
   /// How the number given to an option is checked: the same as strtonum(3), with the message it would give.  It has
@@ -211,12 +213,11 @@ struct ByteReader {
         opts.oflag = true
       case "P":
         opts.maxprocs = number(ch, optarg, 0, Int(Int32.max))
-        var rl = rlimit()
-        if getrlimit(RLIMIT_NPROC, &rl) != 0 {
+        guard let limit = try? processLimit() else {
           errx(1, "getrlimit failed")
         }
-        if opts.maxprocs == 0 || rl.rlim_cur < UInt64(opts.maxprocs) {
-          opts.maxprocs = Int(Int32(truncatingIfNeeded: rl.rlim_cur))
+        if opts.maxprocs == 0 || limit < UInt64(opts.maxprocs) {
+          opts.maxprocs = Int(Int32(truncatingIfNeeded: limit))
         }
       case "p":
         opts.pflag = true
@@ -623,54 +624,36 @@ struct ByteReader {
       }
     }
 
-    var actions: posix_spawn_file_actions_t? = nil
-    if posix_spawn_file_actions_init(&actions) != 0 {
-      err(1, "posix_spawn_file_actions_init failed")
-    }
-    defer { posix_spawn_file_actions_destroy(&actions) }
-    if posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, o.oflag ? "/dev/tty" : "/dev/null", O_RDONLY, 0o444) != 0 {
-      err(1, "posix_spawn_file_actions_addopen failed")
-    }
-
-    var cargv: [UnsafeMutablePointer<CChar>?] = argv.map { a in
-      let c = cstring(a) + [0]
-      return c.withUnsafeBufferPointer { p in p.baseAddress!.withMemoryRebound(to: CChar.self, capacity: p.count) { strdup($0) } }
-    } + [nil]
-    defer { for p in cargv { free(p) } }
-
-    var pid: pid_t = 0
-    let rc = posix_spawnp(&pid, cargv[0], &actions, nil, cargv, environ)
-    if rc != 0 {
+    // the utility reads from the terminal if asked to, and otherwise from nowhere
+    let input: SpawnFileAction = .open(FilePath(o.oflag ? "/dev/tty" : "/dev/null"), as: .standardInput, access: .readOnly)
+    do {
+      let pid = try spawnProgram(text(argv[0]), arguments: argv.map(cstring), searchPath: true, fileActions: [input])
+      pidsAdd(pid)
+      waitchildren(text(argv[0]), false)
+    } catch {
       // If we couldn't invoke the utility wait until all other children have exited before exiting with 126 or 127
       // without reading any further input.
       waitchildren(text(argv[0]), true)
-      warnc(rc, text(argv[0]))
-      exit(rc == ENOENT ? 127 : 126)
-    } else {
-      pidsAdd(pid)
-      waitchildren(text(argv[0]), false)
+      warnc(error.code, text(argv[0]))
+      exit(Errno(rawValue: error.code) == .noSuchFileOrDirectory ? 127 : 126)
     }
   }
 
   /// Wait for a tracked child to exit and return its pid and exit status.
   ///
-  /// Ignores (discards) all untracked child processes.  Returns -1 and sets errno to ECHILD if no tracked children
-  /// exist.  If block is set, waits indefinitely for a child process to exit.  If block is not set and no children
-  /// have exited, returns 0 immediately.
-  func xwait(_ block: Bool, _ status: inout Int32) -> pid_t {
+  /// Ignores (discards) all untracked child processes.  Returns nil if no tracked children exist (ECHILD).  If block
+  /// is set, waits indefinitely for a child process to exit.  If block is not set and no children have exited,
+  /// returns pid 0 immediately.
+  func xwait(_ block: Bool) throws(POSIXErrno) -> (pid: Int32, status: Int32)? {
     if curprocs == 0 {
-      errno = ECHILD
-      return -1
+      return nil
     }
-
-    var pid = waitpid(-1, &status, block ? 0 : WNOHANG)
-    while pid > 0 {
-      if pidsRemove(pid) {
-        break
+    while let found = try waitForAnyChild(block: block) {
+      if pidsRemove(found.pid) {
+        return found
       }
-      pid = waitpid(-1, &status, block ? 0 : WNOHANG)
     }
-    return pid
+    return (0, 0)
   }
 
   func xexit(_ name: String, _ code: Int32) -> Never {
@@ -680,17 +663,23 @@ struct ByteReader {
 
   func waitchildren(_ name: String, _ waitallIn: Bool) {
     var waitall = waitallIn
-    var status: Int32 = 0
     var cause_exit: Int32 = 0
 
     while true {
-      let pid = xwait(waitall || curprocs >= childpids.count, &status)
-      if pid <= 0 {
+      let found: (pid: Int32, status: Int32)?
+      do {
+        found = try xwait(waitall || curprocs >= childpids.count)
+      } catch {
+        // (no children is not an error)
+        if Errno(rawValue: error.code) != .noChildProcess {
+          warnc(error.code, "waitpid")
+          exit(1)
+        }
+        found = nil
+      }
+      guard let (pid, status) = found, pid > 0 else {
         if cause_exit != 0 {
           exit(Int(cause_exit))
-        }
-        if pid == -1 && errno != ECHILD {
-          err(1, "waitpid")
         }
         return
       }
@@ -717,10 +706,10 @@ struct ByteReader {
   // MARK: the table of processes
 
   func pidsInit(_ maxprocs: Int) {
-    childpids = [pid_t](repeating: 0, count: maxprocs)
+    childpids = [Int32](repeating: 0, count: maxprocs)
   }
 
-  func pidsAdd(_ pid: pid_t) {
+  func pidsAdd(_ pid: Int32) {
     guard let slot = childpids.firstIndex(of: 0) else {
       errx(1, "internal error: no free pid slot")
     }
@@ -728,7 +717,7 @@ struct ByteReader {
     curprocs += 1
   }
 
-  func pidsRemove(_ pid: pid_t) -> Bool {
+  func pidsRemove(_ pid: Int32) -> Bool {
     guard let slot = childpids.firstIndex(of: pid) else { return false }
     childpids[slot] = 0
     curprocs -= 1

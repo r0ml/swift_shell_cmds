@@ -202,7 +202,7 @@ struct TimeFormat: Sendable {
     // NB: Don't add anything between these two lines -- measurement is happening now.
     var status: Int32 = 0
     var spawnFailure: Int32 = 0
-    var childPid: pid_t = -1
+    var childPid: Int32 = -1
     var after = before
     if let pid = startChild(o.args, failure: &spawnFailure) {
       childPid = pid
@@ -329,29 +329,18 @@ struct TimeFormat: Sendable {
 
   /// Starts the command (found on the path as `execvp` would), with the signals it is to have by default.
   /// Nil if it could not be started, and why.
-  func startChild(_ args: [String], failure: inout Int32) -> pid_t? {
-    var attr: posix_spawnattr_t? = nil
-    posix_spawnattr_init(&attr)
-    defer { posix_spawnattr_destroy(&attr) }
-    // as the child would have them from a shell: nothing blocked
-    var noSignals = sigset_t()
-    sigemptyset(&noSignals)
-    posix_spawnattr_setsigmask(&attr, &noSignals)
-    posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSIGMASK))
-
-    var argv: [UnsafeMutablePointer<CChar>?] = args.map { strdup($0) } + [nil]
-    defer { for p in argv { free(p) } }
-    var pid: pid_t = 0
-    let rc = posix_spawnp(&pid, args[0], nil, &attr, argv, environ)
-    if rc != 0 {
-      failure = rc
+  func startChild(_ args: [String], failure: inout Int32) -> Int32? {
+    do {
+      // as the child would have them from a shell: nothing blocked
+      return try spawnProgram(args[0], arguments: args.map { Array($0.utf8) }, searchPath: true, clearSignalMask: true)
+    } catch {
+      failure = error.code
       return nil
     }
-    return pid
   }
 
   /// Waits for the command to be over (without taking it away, so that what it used can still be asked for).
-  func waitForChild(_ pid: pid_t) async {
+  func waitForChild(_ pid: Int32) async {
     await Task.detached {
       var info = siginfo_t()
       while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) != 0 {
