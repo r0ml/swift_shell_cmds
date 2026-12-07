@@ -32,7 +32,7 @@
 
 import CMigration
 
-// for utmpx, winsize, ttyname, gettimeofday, ioctl, localtime
+// for setlocale, nl_langinfo, ttyname, winsize and ioctl
 import Darwin
 
 @main final class Who : ShellCommand {
@@ -119,17 +119,51 @@ import Darwin
     return opts
   }
 
+  /// The part of a login record that is shown: from the database, or made up when there is none.
+  struct Entry {
+    var kind: LoginRecord.Kind
+    var user: [UInt8]
+    var line: [UInt8]
+    var host: [UInt8]
+    var pid: Int32
+    /// Seconds since 1970.
+    var time: Int
+
+    init(_ record: LoginRecord) {
+      kind = record.kind
+      user = record.user
+      line = record.line
+      host = record.host
+      pid = record.pid
+      time = record.time.secs
+    }
+
+    init(user: [UInt8], time: Int) {
+      kind = .empty
+      self.user = user
+      line = []
+      host = []
+      pid = 0
+      self.time = time
+    }
+  }
+
+  /// The directory the terminals are in.
+  let devices = "/dev/"
+
   func runCommand() throws(CmdErr) {
     setlocale(LC_TIME, "")
 
-    if let file = options.file {
-      if utmpxname(file) == 0 || wtmpxname(file) == 0 {
-        throw CmdErr(1)
-      }
+    // (reading a named file also makes it the one that is looked in for the terminal of `who am i`)
+    let records: [LoginRecord]
+    do {
+      records = try LoginRecords.all(file: options.file)
+    } catch {
+      throw CmdErr(1)
     }
 
     if options.qflag {
-      quick()
+      quick(records)
     } else {
       if options.sflag {
         options.Tflag = false
@@ -141,25 +175,30 @@ import Darwin
       if options.mflag {
         whoami()
       } else {
-        process_utmp()
+        process_utmp(records)
       }
     }
 
-    endutxent()
-
-    if ferror(stdout) != 0 || fflush(stdout) != 0 {
-      err(1, "stdout")
+    // (a write that fails ends the command)
+    do {
+      try FileDescriptor.standardOutput.writeAll(pending)
+    } catch {
+      warnc((error as? Errno)?.rawValue ?? Errno.ioError.rawValue, "stdout")
+      throw CmdErr(1)
     }
   }
 
   // MARK: output
 
+  /// What is waiting to be written to standard output.
+  var pending = [UInt8]()
+
   func put(_ bytes: [UInt8]) {
-    bytes.withUnsafeBufferPointer { _ = fwrite($0.baseAddress, 1, $0.count, stdout) }
+    pending += bytes
   }
 
   func put(_ text: String) {
-    fputs(text, stdout)
+    pending += Array(text.utf8)
   }
 
   /// "%-*s": the bytes, and spaces after them to make the width.
@@ -169,11 +208,6 @@ import Darwin
 
   func left(_ text: String, _ width: Int) -> [UInt8] {
     left(Array(text.utf8), width)
-  }
-
-  /// A field of a record, as the bytes before the first NUL.
-  func bytes<T>(of field: T) -> [UInt8] {
-    withUnsafeBytes(of: field) { Array($0.prefix { $0 != 0 }) }
   }
 
   func heading() {
@@ -194,21 +228,20 @@ import Darwin
   /// Whether the date is shown with the day first (in the locale).
   lazy var d_first: Bool = nl_langinfo(D_MD_ORDER).pointee == CChar(UInt8(ascii: "d"))
 
-  func row(_ ut: utmpx) {
+  func row(_ ut: Entry) {
     var state = UInt8(ascii: "?")
-    var idle: time_t = 0
+    var idle = 0
     var login_pidstr = [UInt8]()
 
     if options.Tflag || options.uflag {
-      let tty = Array(_PATH_DEV.utf8) + bytes(of: ut.ut_line)
-      var sb = stat()
-      if stat(String(decoding: tty, as: UTF8.self), &sb) == 0 {
-        state = (sb.st_mode & (S_IWOTH | S_IWGRP)) != 0 ? UInt8(ascii: "+") : UInt8(ascii: "-")
-        idle = time(nil) - sb.st_mtimespec.tv_sec
+      let tty = devices + String(decoding: ut.line, as: UTF8.self)
+      if let sb = try? FilePath(tty).stat(followTargetSymlink: true) {
+        state = !sb.permissions.isDisjoint(with: [.otherWrite, .groupWrite]) ? UInt8(ascii: "+") : UInt8(ascii: "-")
+        idle = DateTime().secs - DateTime(sb.st_mtim).secs
       }
       if unix2003_std && !options.Tflag {
-        if ut.ut_pid != 0 {
-          let number = String(ut.ut_pid)
+        if ut.pid != 0 {
+          let number = String(ut.pid)
           login_pidstr = Array((String(repeating: " ", count: max(0, 8 - number.count)) + number).utf8)
         } else {
           login_pidstr = Array("       ?".utf8)
@@ -216,33 +249,29 @@ import Darwin
       }
     }
 
-    if Int32(ut.ut_type) == BOOT_TIME {
+    if ut.kind == .bootTime {
       put("                 ")
     } else {
-      put(left(bytes(of: ut.ut_user), 16) + [32])
+      put(left(ut.user, 16) + [32])
     }
     if options.Tflag {
       put([state, 32])
     }
-    if Int32(ut.ut_type) == BOOT_TIME {
+    if ut.kind == .bootTime {
       put(left("system boot", 12) + [32])
-    } else if Int32(ut.ut_type) == LOGIN_PROCESS {
+    } else if ut.kind == .loginProcess {
       put(left("LOGIN", 12) + [32])
     } else {
-      put(left(bytes(of: ut.ut_line), 12) + [32])
+      put(left(ut.line, 12) + [32])
     }
-    var t = ut.ut_tv.tv_sec
-    var buf = [CChar](repeating: 0, count: 80)
-    if let tm = localtime(&t) {
-      strftime(&buf, buf.count, d_first ? "%e %b %R" : "%b %e %R", tm)
-    }
-    put(left(Array(buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }), 12) + [32])
+    let when = POSIXtime(local: DateTime(ut.time))?.formatted(d_first ? "%e %b %R" : "%b %e %R") ?? ""
+    put(left(when, 12) + [32])
     if options.uflag {
       if idle < 60 {
         put("  .   ")
       } else if idle < 24 * 60 * 60 {
         func two(_ n: Int) -> String { n < 10 ? "0\(n)" : "\(n)" }
-        put("\(two(Int(idle / 60 / 60))):\(two(Int(idle / 60 % 60))) ")
+        put("\(two(idle / 60 / 60)):\(two(idle / 60 % 60)) ")
       } else {
         put(" old  ")
       }
@@ -250,38 +279,35 @@ import Darwin
         put(login_pidstr + [32])
       }
     }
-    let host = bytes(of: ut.ut_host)
-    if !host.isEmpty {
-      put([UInt8(ascii: "(")] + host + [UInt8(ascii: ")")])
+    if !ut.host.isEmpty {
+      put([UInt8(ascii: "(")] + ut.host + [UInt8(ascii: ")")])
     }
-    if options.dflag && Int32(ut.ut_type) == DEAD_PROCESS {
+    if options.dflag && ut.kind == .deadProcess {
       put("\tterm=\(0) exit=\(0)")
     }
     put([10])
   }
 
   func ttystat(_ line: [UInt8]) -> Bool {
-    var sb = stat()
-    return stat(String(decoding: Array(_PATH_DEV.utf8) + line, as: UTF8.self), &sb) == 0
+    (try? FilePath(devices + String(decoding: line, as: UTF8.self)).stat(followTargetSymlink: true)) != nil
   }
 
-  func process_utmp() {
-    while let utx = getutxent() {
-      let type = Int32(utx.pointee.ut_type)
+  func process_utmp(_ records: [LoginRecord]) {
+    for record in records {
       if options.aflag {
-        row(utx.pointee)
-      } else if !options.bflag && type == USER_PROCESS {
-        if ttystat(bytes(of: utx.pointee.ut_line)) {
+        row(Entry(record))
+      } else if !options.bflag && record.kind == .userProcess {
+        if ttystat(record.line) {
           if !options.rflag && !options.lflag && !options.dflag {
-            row(utx.pointee)
+            row(Entry(record))
           }
         }
-      } else if options.bflag && type == BOOT_TIME {
-        row(utx.pointee)
-      } else if options.dflag && type == DEAD_PROCESS {
-        row(utx.pointee)
-      } else if options.lflag && type == LOGIN_PROCESS {
-        row(utx.pointee)
+      } else if options.bflag && record.kind == .bootTime {
+        row(Entry(record))
+      } else if options.dflag && record.kind == .deadProcess {
+        row(Entry(record))
+      } else if options.lflag && record.kind == .loginProcess {
+        row(Entry(record))
       }
     }
     if options.rflag {
@@ -289,16 +315,15 @@ import Darwin
     }
   }
 
-  func quick() {
+  func quick(_ records: [LoginRecord]) {
     let ncols = ttywidth()
     var col = 0, num = 0
 
-    while let utx = getutxent() {
-      let user = bytes(of: utx.pointee.ut_user)
-      if user.isEmpty || Int32(utx.pointee.ut_type) != USER_PROCESS {
+    for record in records {
+      if record.user.isEmpty || record.kind != .userProcess {
         continue
       }
-      put(left(user, 16))
+      put(left(record.user, 16))
       col += 1
       if col < ncols / (16 + 1) {
         put([32])
@@ -316,57 +341,31 @@ import Darwin
   }
 
   func whoami() {
-    var ut = utmpx()
-
     var tty = "tty??"
     if let name = ttyname(STDIN_FILENO) {
       tty = String(cString: name)
-      if tty.hasPrefix(String(_PATH_DEV)) {
-        tty = String(tty.dropFirst(_PATH_DEV.count))
+      if tty.hasPrefix(devices) {
+        tty = String(tty.dropFirst(devices.count))
       }
-    }
-    // strlcpy: what fits, with a NUL
-    withUnsafeMutableBytes(of: &ut.ut_line) { line in
-      let name = Array(tty.utf8)
-      let n = min(name.count, line.count - 1)
-      for i in 0..<n { line[i] = name[i] }
-      line[n] = 0
     }
 
     /* Search utmp for our tty, dump first matching record. */
-    if let utx = getutxline(&ut), Int32(utx.pointee.ut_type) == USER_PROCESS {
-      row(utx.pointee)
+    if let record = LoginRecords.record(forLine: Array(tty.utf8)), record.kind == .userProcess {
+      row(Entry(record))
       return
     }
 
-    /* Not found; fill the utmp structure with the information we have. */
-    ut = utmpx()
-    var name = Array("?".utf8)
-    if let pwd = getpwuid(getuid()) {
-      name = Array(String(cString: pwd.pointee.pw_name).utf8)
-    }
-    withUnsafeMutableBytes(of: &ut.ut_user) { user in
-      let n = min(name.count, user.count - 1)
-      for i in 0..<n { user[i] = name[i] }
-      user[n] = 0
-    }
-    gettimeofday(&ut.ut_tv, nil)
-    row(ut)
+    /* Not found; fill the entry with the information we have. */
+    let name = Array((getPasswd(of: userId)?.name ?? "?").utf8)
+    row(Entry(user: Array(name.prefix(255)), time: DateTime().secs))
   }
 
   func ttywidth() -> Int {
     if let cols = Environment["COLUMNS"], !cols.isEmpty {
-      var ep: UnsafeMutablePointer<CChar>? = nil
-      errno = 0
-      let width = cols.withCString { c -> (Int, Bool) in
-        let w = strtol(c, &ep, 10)
-        return (w, errno != 0 || w <= 0 || w > Int(Int32.max) || UnsafePointer(ep) == c || ep?.pointee != 0)
+      if let width = parseSignedDecimal(cols), width > 0, width <= Int(Int32.max) {
+        return width
       }
-      if width.1 {
-        warnx("invalid COLUMNS environment variable ignored")
-      } else {
-        return width.0
-      }
+      warnx("invalid COLUMNS environment variable ignored")
     }
     var ws = winsize()
     if ioctl(STDOUT_FILENO, UInt(0x4008_7468), &ws) != -1 {

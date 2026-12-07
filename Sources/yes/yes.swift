@@ -35,8 +35,6 @@
 
 import CMigration
 
-import Darwin
-
 @main final class Yes : ShellCommand {
   struct CommandOptions {
     /// What is said, as bytes: the arguments with a space between them (there are no options), or "y".
@@ -49,14 +47,8 @@ import Darwin
 
   func parseOptions() throws(CmdErr) -> CommandOptions {
     var opts = CommandOptions()
-    let argv = CommandLine.unsafeArgv
-    if CommandLine.argc > 1 {
-      var words = [[UInt8]]()
-      for i in 1..<Int(CommandLine.argc) {
-        if let arg = argv[i] {
-          words.append(Array(UnsafeBufferPointer(start: UnsafeRawPointer(arg).assumingMemoryBound(to: UInt8.self), count: strlen(arg))))
-        }
-      }
+    var words = CommandLine.arguments.dropFirst().map { Array($0.utf8) }
+    if !words.isEmpty {
       // Empty arguments in front are not said: the first one that is not empty is where it begins.
       while let first = words.first, first.isEmpty, words.count > 1 {
         words.removeFirst()
@@ -64,20 +56,6 @@ import Darwin
       opts.expletive = Array(words.joined(separator: [UInt8(ascii: " ")]))
     }
     return opts
-  }
-
-  /// A write to a pipe that has no reader kills a C program, unless the signal is ignored.  Here the signal for the
-  /// process may be taken by another thread a little later, so the death is brought about at once.
-  func diesOfBrokenPipe() {
-    var action = sigaction()
-    sigaction(SIGPIPE, nil, &action)
-    if unsafeBitCast(action.__sigaction_u.__sa_handler, to: Int.self) == 0 {
-      var pipeSignal = sigset_t()
-      sigemptyset(&pipeSignal)
-      sigaddset(&pipeSignal, SIGPIPE)
-      pthread_sigmask(SIG_UNBLOCK, &pipeSignal, nil)
-      raise(SIGPIPE)
-    }
   }
 
   func runCommand() throws(CmdErr) {
@@ -93,21 +71,20 @@ import Darwin
       line = buffer
     }
 
-    var more = line.count
+    // until there is no one to write to
     while true {
-      let offset = line.count - more
-      let written = line.withUnsafeBytes { write(STDOUT_FILENO, $0.baseAddress! + offset, more) }
-      if written <= 0 {
-        break
-      }
-      more -= written
-      if more == 0 {
-        more = line.count
+      do {
+        try FileDescriptor.standardOutput.writeAll(line)
+      } catch {
+        let code = (error as? Errno)?.rawValue ?? Errno.ioError.rawValue
+        // A write to a pipe that has no reader kills a C program, unless the signal is ignored.  Here the signal for
+        // the process may be taken by another thread a little later, so the death is brought about at once.
+        if code == Errno.brokenPipe.rawValue && Signal.brokenPipe.hasDefaultAction {
+          Signal.brokenPipe.raiseHere()
+        }
+        warnc(code, "stdout")
+        throw CmdErr(1)
       }
     }
-    if errno == EPIPE {
-      diesOfBrokenPipe()
-    }
-    err(1, "stdout")
   }
 }

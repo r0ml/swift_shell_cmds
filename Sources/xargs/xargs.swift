@@ -55,6 +55,28 @@ func text(_ b: Bytes) -> String {
 
 let _PATH_ECHO = "/bin/echo"
 
+/// The bytes of a file, one at a time.
+struct ByteReader {
+  let fd: FileDescriptor
+  var buffer: [UInt8] = []
+  var position = 0
+
+  init(_ fd: FileDescriptor) {
+    self.fd = fd
+  }
+
+  /// The next byte; nil at the end of the file (or if it can't be read any further).
+  mutating func next() -> UInt8? {
+    if position == buffer.count {
+      buffer = (try? fd.readUpToCount(65536)) ?? []
+      position = 0
+      if buffer.isEmpty { return nil }
+    }
+    defer { position += 1 }
+    return buffer[position]
+  }
+}
+
 @main final class Xargs : ShellCommand {
   struct CommandOptions {
     var Iflag = false
@@ -92,6 +114,8 @@ let _PATH_ECHO = "/bin/echo"
   /// The arguments that follow the replacement string of -J.
   var afterJ = [Bytes]()
   var jfound = false
+  /// The input.
+  var input = ByteReader(FileDescriptor.standardInput)
   /// The text of what is read, and where the argument that is being read begins in it.
   var buf = Bytes()
   var argp = 0
@@ -110,14 +134,19 @@ let _PATH_ECHO = "/bin/echo"
   var childpids = [pid_t]()
   var curprocs = 0
 
-  /// How the number given to an option is checked: the same as strtonum(3), with the message it would give.
+  /// How the number given to an option is checked: the same as strtonum(3), with the message it would give.  It has
+  /// to be a whole decimal number (white space and a sign may come first) within the limits.
   func number(_ option: String, _ arg: String, _ low: Int, _ high: Int) -> Int {
-    var errstr: UnsafePointer<CChar>? = nil
-    let n = strtonum(arg, Int64(low), Int64(high), &errstr)
-    if let errstr {
-      errx(1, "-\(option) \(arg): \(String(cString: errstr))")
+    guard let n = parseSignedDecimal(arg) else {
+      errx(1, "-\(option) \(arg): invalid")
     }
-    return Int(n)
+    if n < low {
+      errx(1, "-\(option) \(arg): too small")
+    }
+    if n > high {
+      errx(1, "-\(option) \(arg): too large")
+    }
+    return n
   }
 
   func parseOptions() throws(CmdErr) -> CommandOptions {
@@ -127,17 +156,17 @@ let _PATH_ECHO = "/bin/echo"
     // ARG_MAX - 4K.  Given that the smallest argument is 2 bytes in length, this means that the number of arguments is
     // limited to: (ARG_MAX - 4K - LENGTH(utility + arguments)) / 2.  We arbitrarily limit the number of arguments to
     // 5000.
-    let arg_max = sysconf(_SC_ARG_MAX)
+    let arg_max = Sysconf.scArgMax
     if arg_max == -1 {
       errx(1, "sysconf(_SC_ARG_MAX) failed")
     }
-    opts.pad = MemoryLayout<UnsafeMutablePointer<CChar>>.size
+    // (the size of a pointer)
+    let pointerSize = MemoryLayout<Int>.size
+    opts.pad = pointerSize
     opts.nline = Int(Int32(truncatingIfNeeded: arg_max)) - 1024  /* for argv[0] from execvp() */
-    var ep = environ
-    while let entry = ep.pointee {
-      /* 1 byte for each '\0' */
-      opts.nline -= strlen(entry) + 1 + MemoryLayout<UnsafeMutablePointer<CChar>>.size
-      ep += 1
+    for (name, value) in Environment.getenv() {
+      /* 1 byte for the '=' and 1 byte for the '\0' */
+      opts.nline -= name.utf8.count + 1 + value.utf8.count + 1 + pointerSize
     }
     opts.nline -= opts.pad
 
@@ -284,11 +313,15 @@ let _PATH_ECHO = "/bin/echo"
   }
 
   /// A character of the input, or EOF.
+  func readChar() -> Int32 {
+    input.next().map { Int32($0) } ?? EOF
+  }
+
   func parseInput() {
     let o = options!
     var last_was_backslashed = false
 
-    var ch = getchar()
+    var ch = readChar()
     enum Step { case arg1, arg2, addch, next }
     var step = Step.next
 
@@ -297,7 +330,7 @@ let _PATH_ECHO = "/bin/echo"
       /* No arguments since last exec. */
       if buf.isEmpty {
         waitchildren(utilityName, true)
-        exit(Int32(rval))
+        exit(rval)
       }
       step = .arg1
     case Int32(UInt8(ascii: " ")), Int32(UInt8(ascii: "\t")):
@@ -351,7 +384,7 @@ let _PATH_ECHO = "/bin/echo"
       } else {
         /* Backslash escapes anything, is escaped by quotes. */
         if !insingle && !indouble {
-          ch = getchar()
+          ch = readChar()
           if ch == EOF {
             warnx("backslash at EOF")
             xexit(utilityName, 1)
@@ -383,7 +416,7 @@ let _PATH_ECHO = "/bin/echo"
       if foundeof && buf.count - o.eofstr.count == 0 {
         // (the name is what comes after the replacement string of -J, if there is any: what the C has in argv)
         waitchildren(jfound ? (afterJ.first.map { text($0) } ?? "(null)") : "(null)", true)
-        exit(Int32(rval))
+        exit(rval)
       }
 
       /* Do not make empty args unless they are quoted */
@@ -417,7 +450,7 @@ let _PATH_ECHO = "/bin/echo"
         prerun()
         if ch == EOF || foundeof {
           waitchildren(utilityName, true)
-          exit(Int32(rval))
+          exit(rval)
         }
         buf = []
         xs = []
@@ -456,6 +489,11 @@ let _PATH_ECHO = "/bin/echo"
     if ch != Int32(UInt8(ascii: "\n")) || last_was_backslashed {
       last_was_newline = false
     }
+  }
+
+  /// Writes to the error output at once.
+  func writeError(_ text: String) {
+    _ = try? FileDescriptor.standardError.writeAll(Array(text.utf8))
   }
 
   /// Do things necessary before run()'ing, such as -I substitution, and then call run().
@@ -565,7 +603,7 @@ let _PATH_ECHO = "/bin/echo"
       for a in argv.dropFirst() {
         line += " " + text(a)
       }
-      fputs(line, stderr)
+      writeError(line)
       // If the user has asked to be prompted, do so.
       var prompted = false
       if o.pflag {
@@ -581,8 +619,7 @@ let _PATH_ECHO = "/bin/echo"
         }
       }
       if !prompted {
-        fputs("\n", stderr)
-        fflush(stderr)
+        writeError("\n")
       }
     }
 
@@ -638,7 +675,7 @@ let _PATH_ECHO = "/bin/echo"
 
   func xexit(_ name: String, _ code: Int32) -> Never {
     waitchildren(name, true)
-    exit(code)
+    exit(Int(code))
   }
 
   func waitchildren(_ name: String, _ waitallIn: Bool) {
@@ -650,7 +687,7 @@ let _PATH_ECHO = "/bin/echo"
       let pid = xwait(waitall || curprocs >= childpids.count, &status)
       if pid <= 0 {
         if cause_exit != 0 {
-          exit(cause_exit)
+          exit(Int(cause_exit))
         }
         if pid == -1 && errno != ECHILD {
           err(1, "waitpid")
@@ -700,24 +737,24 @@ let _PATH_ECHO = "/bin/echo"
 
   /// Prompt the user about running a command: 1 for yes, 0 for no, and 2 if the terminal could not be had.
   func prompt() -> Int {
-    guard let ttyfp = fopen("/dev/tty", "r") else {
+    guard let tty = try? FileDescriptor.open(FilePath("/dev/tty"), .readOnly) else {
       return 2  /* Indicate that the TTY failed to open. */
     }
-    fputs("?...", stderr)
-    fflush(stderr)
-    var cre = regex_t()
-    var rsize = 0
-    guard let response = fgetln(ttyfp, &rsize), regcomp(&cre, nl_langinfo(YESEXPR), REG_EXTENDED) == 0 else {
-      fclose(ttyfp)
+    defer { try? tty.close() }
+    writeError("?...")
+
+    // a line (with its end), up to the end of the input
+    var reader = ByteReader(tty)
+    var line = [UInt8]()
+    while let byte = reader.next() {
+      line.append(byte)
+      if byte == UInt8(ascii: "\n") { break }
+    }
+    // (the locale of the program is the C one: a yes is a y or a Y)
+    guard !line.isEmpty, let yes = try? POSIXRegex(Array("^[yY]".utf8), extended: true) else {
       return 0
     }
-    var line = Array(UnsafeBufferPointer(start: UnsafeRawPointer(response).assumingMemoryBound(to: UInt8.self), count: rsize))
-    if !line.isEmpty { line[line.count - 1] = 0 } else { line = [0] }
-    let match = line.withUnsafeBufferPointer { b in
-      b.baseAddress!.withMemoryRebound(to: CChar.self, capacity: b.count) { regexec(&cre, $0, 0, nil, 0) }
-    }
-    fclose(ttyfp)
-    regfree(&cre)
-    return match == 0 ? 1 : 0
+    line[line.count - 1] = 0
+    return yes.firstMatch(in: line) != nil ? 1 : 0
   }
 }

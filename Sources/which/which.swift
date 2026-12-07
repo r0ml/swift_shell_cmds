@@ -32,8 +32,6 @@
 
 import CMigration
 
-import Darwin
-
 @main final class Which : ShellCommand {
   struct CommandOptions {
     var silent = false
@@ -75,22 +73,25 @@ import Darwin
 
     var status = 0
     for name in options.args {
-      if name.utf8.count >= Int(FILENAME_MAX) || !printMatches(path, name) {
+      if name.utf8.count >= MAXPATHLEN || !printMatches(path, name) {
         status = 1
       }
     }
+    // (a write that fails is of no concern)
+    _ = try? FileDescriptor.standardOutput.writeAll(pending)
     if status != 0 {
       throw CmdErr(status)
     }
   }
 
+  /// What is waiting to be written to standard output.
+  var pending = [UInt8]()
+
   func is_there(_ candidate: String) -> Bool {
-    var fin = stat()
-    // XXX work around access(2) false positives for superuser
-    if access(candidate, X_OK) == 0 && stat(candidate, &fin) == 0 && (fin.st_mode & S_IFMT) == S_IFREG
-        && (getuid() != 0 || (fin.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0) {
+    // (an executable regular file; the superuser needs an execute bit as well)
+    if isThere(candidate: candidate) {
       if !options.silent {
-        fputs("\(candidate)\n", stdout)
+        pending += Array("\(candidate)\n".utf8)
       }
       return true
     }
@@ -106,7 +107,7 @@ import Darwin
     for part in path.split(separator: ":", omittingEmptySubsequences: false) {
       let directory = part.isEmpty ? "." : String(part)
       let candidate = "\(directory)/\(filename)"
-      if candidate.utf8.count >= Int(PATH_MAX) {
+      if candidate.utf8.count >= MAXPATHLEN {
         continue
       }
       if is_there(candidate) {
