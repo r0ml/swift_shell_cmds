@@ -33,23 +33,6 @@
 
 import CMigration
 
-import Darwin
-
-/// Set by the handler of SIGINFO; the report itself is not made in the handler.
-nonisolated(unsafe) var reportRequested: sig_atomic_t = 0
-
-/// The thread that is sleeping.  A signal for the process can land on any thread, but only the one that is in
-/// nanosleep is woken by it, so a handler that runs on another thread passes the signal on.
-nonisolated(unsafe) var sleepingThread: pthread_t? = nil
-nonisolated(unsafe) var sleepBody: (() -> Void)? = nil
-
-func infoRequested(_ signo: Int32) {
-  reportRequested = 1
-  if let t = sleepingThread, pthread_equal(pthread_self(), t) == 0 {
-    pthread_kill(t, SIGINFO)
-  }
-}
-
 @main final class sleep : ShellCommand {
 
   struct CommandOptions {
@@ -90,87 +73,59 @@ func infoRequested(_ signo: Int32) {
   /// The number of seconds in an interval given as a number with an optional unit.  What isn't one is reported, and
   /// counts as forever (so that the command is not carried out).
   func parse_interval(_ arg: String) -> Double {
-    var num = 0.0
-    var unit = [CChar](repeating: 0, count: 2)
-    var extra = [CChar](repeating: 0, count: 2)
-
-    let count = withUnsafeMutablePointer(to: &num) { n in
-      unit.withUnsafeMutableBufferPointer { u in
-        extra.withUnsafeMutableBufferPointer { e in
-          withVaList([n, u.baseAddress!, e.baseAddress!]) { vsscanf(arg, "%lf%c%c", $0) }
+    let text = Array(arg.utf8)
+    // a number, which may be followed by one character: the unit
+    let scan = scanFloating(text)
+    if scan.consumed > 0 && !scan.value.isNaN {
+      var num = scan.value
+      switch text.count - scan.consumed {
+      case 0:
+        return num
+      case 1:
+        var valid = true
+        switch text[scan.consumed] {
+        case UInt8(ascii: "d"):
+          num *= 24 * 60 * 60
+        case UInt8(ascii: "h"):
+          num *= 60 * 60
+        case UInt8(ascii: "m"):
+          num *= 60
+        case UInt8(ascii: "s"):
+          break
+        default:
+          valid = false
         }
-      }
-    }
-    switch count {
-    case 2:
-      var valid = true
-      switch UInt8(truncatingIfNeeded: unit[0]) {
-      case UInt8(ascii: "d"):
-        num *= 24 * 60 * 60
-      case UInt8(ascii: "h"):
-        num *= 60 * 60
-      case UInt8(ascii: "m"):
-        num *= 60
-      case UInt8(ascii: "s"):
-        break
+        if valid && !num.isNaN {
+          return num
+        }
       default:
-        valid = false
+        break
       }
-      if valid && !num.isNaN {
-        return num
-      }
-    case 1:
-      if !num.isNaN {
-        return num
-      }
-    default:
-      break
     }
     warnx("invalid time interval: \(arg)")
     return .infinity
   }
 
-  func runCommand() throws(CmdErr) {
+  func runCommand() async throws(CmdErr) {
     let seconds = options.seconds
     if seconds < 1e-9 {
       return
     }
 
-    var timeToSleep = timespec()
-    timeToSleep.tv_sec = time_t(seconds)
-    let original = timeToSleep.tv_sec
-    timeToSleep.tv_nsec = Int(1e9 * (seconds - Double(timeToSleep.tv_sec)))
+    // (the clock that doesn't count the time the machine is asleep, as the system's sleep doesn't)
+    let clock = SuspendingClock()
+    let deadline = clock.now.advanced(by: .seconds(seconds))
+    let original = Int(seconds)
 
-    signal(SIGINFO, { infoRequested($0) })
-
-    // on a thread of its own, which can be sent the signal
-    sleepBody = {
-      var remaining = timespec()
-      while nanosleep(&timeToSleep, &remaining) != 0 {
-        if errno != EINTR {
-          err(1, "nanosleep")
-        }
-        timeToSleep = remaining
-        if reportRequested != 0 {
-          /* Reporting does not bother with nanoseconds. */
-          warnx("about \(timeToSleep.tv_sec) second(s) left out of the original \(original)")
-          reportRequested = 0
-        }
+    // Reporting does not bother with fractions of a second.  The sleep goes on after a report.
+    let reports = Signal.information.notifications()
+    let reporter = Task {
+      for await _ in reports {
+        let left = max(Int((deadline - clock.now).components.seconds), 0)
+        warnx("about \(left) second(s) left out of the original \(original)")
       }
     }
-    var thread: pthread_t? = nil
-    pthread_create(&thread, nil, { _ in
-      // a thread made by a thread that runs async code can start with the signal blocked
-      var info = sigset_t()
-      sigemptyset(&info)
-      sigaddset(&info, SIGINFO)
-      pthread_sigmask(SIG_UNBLOCK, &info, nil)
-      sleepingThread = pthread_self()
-      sleepBody?()
-      return nil
-    }, nil)
-    if let thread {
-      pthread_join(thread, nil)
-    }
+    try? await Task.sleep(until: deadline, clock: clock)
+    reporter.cancel()
   }
 }

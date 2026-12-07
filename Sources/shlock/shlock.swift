@@ -33,31 +33,51 @@
 
 import CMigration
 
-import Darwin
-
 @main final class shlock : ShellCommand {
 
-  let LOCK_SET : Int32 = 0
-  let LOCK_FAIL : Int32 = 1
+  let LOCK_SET = 0
+  let LOCK_FAIL = 1
 
-  let LOCK_GOOD : Int32 = 0
-  let LOCK_BAD : Int32 = 1
+  let LOCK_GOOD = 0
+  let LOCK_BAD = 1
 
   struct CommandOptions {
     var debug = false
     var uucpstyle = false  // indicating UUCP style locks
     var onlyCheck = true   // don't make a lock
-    var pid: pid_t = 0
+    var pid: Int32 = 0
     var file: String?
   }
 
   var options : CommandOptions!
 
   /// The name the command was called by.
-  var Pname : String { String(cString: getprogname()) }
+  var Pname : String { programName }
 
   // The message (which names the program twice) is the whole of the usage; the exit status is the failure one.
   let usage = "usage: shlock [-du] [-p PID] -f file"
+
+  /// `atoi(3)`: the number at the start of the text (after any white space), or zero; too big a number is cut to
+  /// what fits in an int, as the C library does.
+  func atoi(_ text: [UInt8]) -> Int32 {
+    var i = 0
+    while i < text.count && (text[i] == 0x20 || (text[i] >= 0x09 && text[i] <= 0x0d)) { i += 1 }
+    var negative = false
+    if i < text.count && (text[i] == UInt8(ascii: "+") || text[i] == UInt8(ascii: "-")) {
+      negative = text[i] == UInt8(ascii: "-")
+      i += 1
+    }
+    var value = 0
+    var overflow = false
+    while i < text.count && text[i] >= 0x30 && text[i] <= 0x39 {
+      let (product, o1) = value.multipliedReportingOverflow(by: 10)
+      let (sum, o2) = product.addingReportingOverflow(Int(text[i] - 0x30))
+      if o1 || o2 { overflow = true } else { value = sum }
+      i += 1
+    }
+    if overflow { value = negative ? Int.min : Int.max } else if negative { value = -value }
+    return Int32(truncatingIfNeeded: value)
+  }
 
   func parseOptions() throws(CmdErr) -> CommandOptions {
     var opts = CommandOptions()
@@ -73,13 +93,13 @@ import Darwin
           opts.debug = true
         case UInt8(ascii: "p"):
           if arg.count > 2 {
-            opts.pid = String(decoding: arg[2...], as: UTF8.self).withCString { atoi($0) }
+            opts.pid = atoi(Array(arg[2...]))
           } else {
             x += 1
             if x >= av.count {
               bad_usage()
             }
-            opts.pid = av[x].withCString { atoi($0) }
+            opts.pid = atoi(Array(av[x].utf8))
           }
           opts.onlyCheck = false  // wants one
         case UInt8(ascii: "f"):
@@ -106,7 +126,8 @@ import Darwin
   }
 
   func bad_usage() -> Never {
-    fputs("\(Pname): USAGE: \(Pname) [-du] [-p PID] -f file\n", stderr)
+    var se = FileDescriptor.standardError
+    print("\(Pname): USAGE: \(Pname) [-du] [-p PID] -f file", to: &se)
     exit(LOCK_FAIL)
   }
 
@@ -122,11 +143,31 @@ import Darwin
     warnc(code, s)
   }
 
+  /// Removes the file `name`; the error number if that couldn't be done.
+  func unlink(_ name: String) -> Int32? {
+    do {
+      try FilePath(name).removeFile()
+      return nil
+    } catch {
+      return error.code
+    }
+  }
+
+  /// A process number as the UUCP style of lock file has it: the bytes of an int, in the order of this machine
+  /// (which is little-endian).
+  func binaryBytes(_ pid: Int32) -> [UInt8] {
+    (0..<4).map { UInt8(truncatingIfNeeded: UInt32(bitPattern: pid) >> ($0 * 8)) }
+  }
+
+  func binaryPid(_ bytes: [UInt8]) -> Int32 {
+    Int32(bitPattern: bytes.reversed().reduce(0) { $0 << 8 | UInt32($1) })
+  }
+
   /// Create a temporary file, all ready to lock with.
   /// The file arg is so we get the filename right, if he gave us a full path, instead of using the current directory
   /// which might not be in the same filesystem.
-  func xtmpfile(_ file: String, _ pid: pid_t, _ uucpstyle: Bool) -> String? {
-    let name = "shlock\(getpid())"
+  func xtmpfile(_ file: String, _ pid: Int32, _ uucpstyle: Bool) -> String? {
+    let name = "shlock\(processId)"
     var tempname = name
     let bytes = Array(file.utf8)
     if let slash = bytes.lastIndex(of: UInt8(ascii: "/")) {
@@ -134,15 +175,18 @@ import Darwin
     }
     dprint("\(Pname): temporary filename: \(tempname)")
 
-    let text = Array("\(pid)\n".utf8)
-    var fd: Int32
-    repeat {
-      fd = open(tempname, O_RDWR | O_CREAT | O_TRUNC | O_SYNC | O_EXCL, 0o644)
-      if fd == -1 {
-        let e = errno
-        if e == EEXIST {
-          if unlink(tempname) == -1 {
-            warning("unlink(\(tempname))", errno)
+    let text = uucpstyle ? binaryBytes(pid) : Array("\(pid)\n".utf8)
+    var opened: FileDescriptor? = nil
+    while opened == nil {
+      do {
+        opened = try FileDescriptor.open(FilePath(tempname), .readWrite,
+                                         options: [.create, .truncate, .exclusiveCreate, .sync],
+                                         permissions: [.ownerReadWrite, .groupRead, .otherRead])
+      } catch {
+        let e = (error as? Errno)?.rawValue ?? EIO
+        if e == Errno.fileExists.rawValue {
+          if let u = unlink(tempname) {
+            warning("unlink(\(tempname))", u)
             return nil
           }
         } else {
@@ -150,45 +194,44 @@ import Darwin
           return nil
         }
       }
-    } while fd == -1
+    }
+    guard let fd = opened else { return nil }
 
     // Write the PID into the temporary file before attempting to link to the actual lock file.  That way we have a
     // valid lock the instant the link succeeds.
-    var binaryPid = pid
-    let written = uucpstyle
-      ? write(fd, &binaryPid, MemoryLayout<pid_t>.size) != MemoryLayout<pid_t>.size
-      : write(fd, text, text.count) != text.count
-    if written {
-      let e = errno
-      warning("write(\(tempname),\(pid))", e)
-      close(fd)
-      if unlink(tempname) == -1 {
-        warning("unlink(\(tempname))", errno)
+    do {
+      try fd.writeAll(text)
+    } catch {
+      warning("write(\(tempname),\(pid))", (error as? Errno)?.rawValue ?? EIO)
+      try? fd.close()
+      if let u = unlink(tempname) {
+        warning("unlink(\(tempname))", u)
       }
       return nil
     }
-    close(fd)
+    try? fd.close()
     return tempname
   }
 
   /// Does the PID exist?  Send null signal to find out.
-  func p_exists(_ pid: pid_t) -> Bool {
+  func p_exists(_ pid: Int32) -> Bool {
     dprint("\(Pname): process \(pid) is ", terminator: "")
     if pid <= 0 {
       dprint("invalid")
       return false
     }
-    if kill(pid, 0) == -1 {
-      let e = errno
-      switch e {
-      case ESRCH:
+    do {
+      try Signal(0).send(to: pid)
+    } catch {
+      switch error.code {
+      case Errno.noSuchProcess.rawValue:
         dprint("dead \(pid)")
         return false  // pid does not exist
-      case EPERM:
+      case Errno.notPermitted.rawValue:
         dprint("alive")
         return true  // pid exists
       default:
-        dprint("state unknown: \(String(cString: strerror(e)))")
+        dprint("state unknown: \(Errno(rawValue: error.code).description)")
         return true  // be conservative
       }
     }
@@ -196,7 +239,7 @@ import Darwin
     return true  // pid exists
   }
 
-  /// Check the validity of an existing lock file.
+  /// Check the validity of an existing lock file; with what is known of the file if that was asked for.
   ///
   ///  Read the PID out of the lock
   ///  Send a null signal to determine whether that PID still exists
@@ -207,45 +250,50 @@ import Darwin
   ///  o  Locks do not survive crashes of either the system or the application by any appreciable period of time.
   ///
   ///  o  No clean up to do if the system or application crashes.
-  func cklock(_ file: String, _ st: UnsafeMutablePointer<Darwin.stat>?, _ uucpstyle: Bool) -> Bool {
-    let fd = open(file, O_RDONLY)
-
+  func cklock(_ file: String, wantStat: Bool, _ uucpstyle: Bool) -> (valid: Bool, stat: Stat?) {
     dprint("\(Pname): checking extant lock <\(file)>")
-    if fd == -1 {
-      if errno != ENOENT {
-        warning("open(\(file))", errno)
+    let fd: FileDescriptor
+    do {
+      fd = try FileDescriptor.open(FilePath(file), .readOnly)
+    } catch {
+      let e = (error as? Errno)?.rawValue ?? EIO
+      if e != Errno.noSuchFileOrDirectory.rawValue {
+        warning("open(\(file))", e)
       }
-      return true  // might or might not; conservatism
+      return (true, nil)  // might or might not; conservatism
     }
 
-    if let st, fstat(fd, st) == -1 {
-      warning("stat(\(file))", errno)
-      close(fd)
-      return true
+    var st: Stat? = nil
+    if wantStat {
+      do {
+        st = try Stat(for: fd)
+      } catch {
+        warning("stat(\(file))", error.code)
+        try? fd.close()
+        return (true, nil)
+      }
     }
 
-    var pid: pid_t = 0
-    var buf = [UInt8](repeating: 0, count: Int(BUFSIZ) + 2)
-    var len: Int
+    let pid: Int32
     if uucpstyle {
-      len = read(fd, &pid, MemoryLayout<pid_t>.size)
-      if len != MemoryLayout<pid_t>.size {
-        close(fd)
+      let bytes = (try? fd.readUpToCount(4)) ?? []
+      if bytes.count != 4 {
+        try? fd.close()
         dprint("\(Pname): lock file format error")
-        return false
+        return (false, st)
       }
+      pid = binaryPid(bytes)
     } else {
-      len = read(fd, &buf, Int(BUFSIZ))
-      if len <= 0 {
-        close(fd)
+      let bytes = (try? fd.readUpToCount(1024)) ?? []
+      if bytes.isEmpty {
+        try? fd.close()
         dprint("\(Pname): lock file format error")
-        return false
+        return (false, st)
       }
+      pid = atoi(bytes)
     }
-    close(fd)
-    return p_exists(uucpstyle ? pid : buf.withUnsafeBufferPointer { p in
-      p.baseAddress!.withMemoryRebound(to: CChar.self, capacity: p.count) { atoi($0) }
-    })
+    try? fd.close()
+    return (p_exists(pid), st)
   }
 
   /// Where mklock ends up: with the lock (or not) and what is left to clean up.
@@ -254,9 +302,9 @@ import Darwin
     case out2     // the second one too
   }
 
-  func mklock(_ file: String, _ pid: pid_t, _ uucpstyle: Bool) -> Bool {
+  func mklock(_ file: String, _ pid: Int32, _ uucpstyle: Bool) -> Bool {
     var retcode = false
-    var stlock = Darwin.stat(), sttmp = Darwin.stat(), stlock2 = Darwin.stat()
+    var stlock2: Stat? = nil
 
     dprint("\(Pname): trying lock <\(file)> for process \(pid)")
     guard let tmp = xtmpfile(file, pid, uucpstyle) else {
@@ -265,83 +313,102 @@ import Darwin
     let tmp2 = "\(tmp)-2"
 
     // what is to be cleaned up, once the attempt is over
-    let outcome: Outcome = {
-      while link(tmp, file) == -1 {
-        let e = errno
-        if e != EEXIST {
-          warning("link(\(tmp), \(file))", e)
-          return .out
+    func attempt() -> Outcome {
+      while true {
+        do {
+          try FilePath(file).createHardLink(to: FilePath(tmp))
+          break
+        } catch {
+          if error.code != Errno.fileExists.rawValue {
+            warning("link(\(tmp), \(file))", error.code)
+            return .out
+          }
         }
         dprint("\(Pname): lock <\(file)> already exists")
-        if cklock(file, &stlock, uucpstyle) {
+        let checked = cklock(file, wantStat: true, uucpstyle)
+        if checked.valid {
           dprint("\(Pname): extant lock is valid")
           return .out
         }
-        if stat(tmp, &sttmp) == -1 {
-          warning("stat(\(tmp))", errno)
+        guard let stlock = checked.stat else { return .out }
+        let sttmp: Stat
+        do {
+          sttmp = try FilePath(tmp).stat()
+        } catch {
+          warning("stat(\(tmp))", error.rawValue)
           return .out
         }
         // We need to take another lock against the lock file to protect it against multiple removals
-        if unlink(tmp2) == -1 && errno != ENOENT {
-          warning("unlink(\(tmp2))", errno)
+        if let u = unlink(tmp2), u != Errno.noSuchFileOrDirectory.rawValue {
+          warning("unlink(\(tmp2))", u)
           return .out
         }
-        if stlock.st_ctimespec.tv_sec >= sttmp.st_ctimespec.tv_sec {
-          dprint("\(Pname): lock time changed \(stlock.st_ctimespec.tv_sec) >= \(stlock2.st_ctimespec.tv_sec)")
+        if DateTime(stlock.st_ctim).secs >= DateTime(sttmp.st_ctim).secs {
+          dprint("\(Pname): lock time changed \(DateTime(stlock.st_ctim).secs) >= \(stlock2.map { DateTime($0.st_ctim).secs } ?? 0)")
           return .out
         }
-        if stlock.st_nlink != 1 {
-          dprint("\(Pname): someone else linked to it \(stlock.st_nlink)")
+        if stlock.linkCount != 1 {
+          dprint("\(Pname): someone else linked to it \(stlock.linkCount)")
           return .out
         }
-        if link(file, tmp2) == -1 {
+        do {
+          try FilePath(tmp2).createHardLink(to: FilePath(file))
+        } catch {
           /* someone took our temp name! */
-          warning("link(\(file), \(tmp2))", errno)
+          warning("link(\(file), \(tmp2))", error.code)
           return .out2
         }
-        if stat(file, &stlock2) == -1 {
-          warning("stat(\(file))", errno)
+        let again: Stat
+        do {
+          again = try FilePath(file).stat()
+        } catch {
+          warning("stat(\(file))", error.rawValue)
           return .out2
         }
-        if stlock.st_ino != stlock2.st_ino {
-          dprint("\(Pname): lock inode changed \(stlock.st_ino) != \(stlock2.st_ino)")
+        stlock2 = again
+        if stlock.inode != again.inode {
+          dprint("\(Pname): lock inode changed \(stlock.inode.rawValue) != \(again.inode.rawValue)")
           return .out2
         }
-        if stlock2.st_nlink != 2 {
-          dprint("\(Pname): someone else linked to it \(stlock2.st_nlink)")
+        if again.linkCount != 2 {
+          dprint("\(Pname): someone else linked to it \(again.linkCount)")
           return .out2
         }
 
         dprint("\(Pname): lock is invalid, removing")
-        if unlink(file) == -1 {
-          warning("unlink(\(file))", errno)
+        if let u = unlink(file) {
+          warning("unlink(\(file))", u)
           return .out2
         }
-        if unlink(tmp2) == -1 {
+        if unlink(tmp2) != nil {
           return .out2
         }
       }
 
-      if stat(tmp, &sttmp) == -1 {
-        warning("stat(\(tmp))", errno)
+      let sttmp: Stat
+      do {
+        sttmp = try FilePath(tmp).stat()
+      } catch {
+        warning("stat(\(tmp))", error.rawValue)
         return .out
       }
 
-      if sttmp.st_nlink == 2 {
+      if sttmp.linkCount == 2 {
         dprint("\(Pname): got lock <\(file)>")
         retcode = true
         return .out
       }
       return .out2
-    }()
+    }
+    let outcome = attempt()
 
     if outcome == .out2 {
-      if unlink(tmp2) == -1 {
-        warning("unlink(\(tmp2))", errno)
+      if let u = unlink(tmp2) {
+        warning("unlink(\(tmp2))", u)
       }
     }
-    if unlink(tmp) == -1 {
-      warning("unlink(\(tmp))", errno)
+    if let u = unlink(tmp) {
+      warning("unlink(\(tmp))", u)
     }
 
     return retcode
@@ -352,13 +419,13 @@ import Darwin
     let file = o.file!
 
     if o.onlyCheck {
-      let good = cklock(file, nil, o.uucpstyle)
-      if !good { throw CmdErr(Int(LOCK_BAD)) }
+      let good = cklock(file, wantStat: false, o.uucpstyle).valid
+      if !good { throw CmdErr(LOCK_BAD) }
       return
     }
 
     if !mklock(file, o.pid, o.uucpstyle) {
-      throw CmdErr(Int(LOCK_FAIL))
+      throw CmdErr(LOCK_FAIL)
     }
   }
 }

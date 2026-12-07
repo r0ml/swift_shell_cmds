@@ -35,15 +35,13 @@
 
 import CMigration
 
-import Darwin
-
 /// The permissions of the files made: read and write for everyone, less what the umask takes away.
-let DEFFILEMODE: mode_t = 0o666
+let outputPermissions: FilePermissions = [.ownerReadWrite, .groupReadWrite, .otherReadWrite]
 
 @main final class tee : ShellCommand {
   /// An output: its descriptor and the name it is known by in messages.
   struct Output {
-    var fd: Int32
+    var fd: FileDescriptor
     var name: String
   }
 
@@ -51,7 +49,7 @@ let DEFFILEMODE: mode_t = 0o666
   /// standard output last.
   var head: [Output] = []
 
-  func add(_ fd: Int32, _ name: String) {
+  func add(_ fd: FileDescriptor, _ name: String) {
     head.insert(Output(fd: fd, name: name), at: 0)
   }
 
@@ -75,7 +73,7 @@ let DEFFILEMODE: mode_t = 0o666
       case "a":
         opts.append = true
       case "i":
-        signal(SIGINT, SIG_IGN)
+        Signal.interrupt.install(.ignore)
       default:
         throw CmdErr(1)
       }
@@ -85,58 +83,53 @@ let DEFFILEMODE: mode_t = 0o666
     return opts
   }
 
-  /// A write to a pipe that has no reader kills a C program, unless the signal is ignored.  Here the signal for the
-  /// process may be taken by another thread a little later, so the death is brought about at once.
-  func diesOfBrokenPipe() {
-    var action = sigaction()
-    sigaction(SIGPIPE, nil, &action)
-    if unsafeBitCast(action.__sigaction_u.__sa_handler, to: Int.self) == 0 {
-      var pipeSignal = sigset_t()
-      sigemptyset(&pipeSignal)
-      sigaddset(&pipeSignal, SIGPIPE)
-      pthread_sigmask(SIG_UNBLOCK, &pipeSignal, nil)
-      raise(SIGPIPE)
-    }
+  /// The error number of something that was thrown.
+  func code(_ error: any Error) -> Int32 {
+    (error as? Errno)?.rawValue ?? Errno.ioError.rawValue
   }
 
   func runCommand() throws(CmdErr) {
     var exitval = 0
-    var buf = [UInt8](repeating: 0, count: BSIZE)
 
-    add(STDOUT_FILENO, "stdout")
+    add(FileDescriptor.standardOutput, "stdout")
 
     for arg in options.args {
-      let fd = open(arg, options.append ? O_WRONLY | O_CREAT | O_APPEND : O_WRONLY | O_CREAT | O_TRUNC, DEFFILEMODE)
-      if fd < 0 {
-        warnc(errno, arg)
-        exitval = 1
-      } else {
+      do {
+        let fd = try FileDescriptor.open(FilePath(arg), .writeOnly,
+                                         options: options.append ? [.create, .append] : [.create, .truncate],
+                                         permissions: outputPermissions)
         add(fd, arg)
+      } catch {
+        warnc(code(error), arg)
+        exitval = 1
       }
     }
 
-    var rval = read(STDIN_FILENO, &buf, BSIZE)
-    while rval > 0 {
-      for p in head {
-        var offset = 0
-        var n = rval
-        repeat {
-          let wval = buf.withUnsafeBytes { write(p.fd, $0.baseAddress! + offset, n) }
-          if wval == -1 {
-            let e = errno
-            if e == EPIPE { diesOfBrokenPipe() }
-            warnc(e, p.name)
-            exitval = 1
-            break
-          }
-          offset += wval
-          n -= wval
-        } while n != 0
+    while true {
+      let chunk: [UInt8]
+      do {
+        chunk = try FileDescriptor.standardInput.readUpToCount(BSIZE)
+      } catch {
+        warnc(code(error), "read")
+        throw CmdErr(1)
       }
-      rval = read(STDIN_FILENO, &buf, BSIZE)
-    }
-    if rval < 0 {
-      err(1, "read")
+      if chunk.isEmpty {
+        break
+      }
+      for p in head {
+        do {
+          try p.fd.writeAll(chunk)
+        } catch {
+          let e = code(error)
+          // a write to a pipe that has no reader kills a C program, unless the signal is ignored; the signal for
+          // the process might be taken by another thread a little later, so the death is brought about at once
+          if e == Errno.brokenPipe.rawValue && Signal.brokenPipe.hasDefaultAction {
+            Signal.brokenPipe.raiseHere()
+          }
+          warnc(e, p.name)
+          exitval = 1
+        }
+      }
     }
     if exitval != 0 {
       throw CmdErr(exitval)
