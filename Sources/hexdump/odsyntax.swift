@@ -102,16 +102,10 @@ extension hexdump {
         odformat("dI")
       case "j":
         // the suffix is whatever follows the number, so it has to be read while the C string is alive
-        errno = 0
-        var suffix = ""
-        skip = optarg.withCString { cs in
-          var end: UnsafeMutablePointer<CChar>? = nil
-          let v = strtoll(cs, &end, 0)
-          if let end {
-            suffix = String(cString: end)
-          }
-          return v
-        }
+        let digits = Array(optarg.utf8)
+        let scanned = scanSigned(digits)
+        let suffix = String(decoding: digits[scanned.consumed...], as: UTF8.self)
+        skip = Int64(scanned.value)
         if suffix.hasPrefix("b") {
           skip *= 512
         } else if suffix.hasPrefix("k") {
@@ -121,7 +115,7 @@ extension hexdump {
         } else if suffix.hasPrefix("g") {
           skip *= 1073741824
         }
-        if errno != 0 || skip < 0 || suffix.utf8.count > 1 {
+        if scanned.outOfRange || skip < 0 || suffix.utf8.count > 1 {
           errx(1, "\(optarg): invalid skip amount")
         }
       case "N":

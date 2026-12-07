@@ -174,10 +174,14 @@ final class hexdump : ShellCommand {
   
   // For get() -- originally declared as static variables in the function
   var ateof = true
-  var curp: UnsafeMutableRawPointer?
-  var savp: UnsafeMutableRawPointer?
-  // for multibyte characters that are split across blocks (see peek)
-  let peekbuf = UnsafeMutableRawPointer.allocate(byteCount: 16, alignment: 1)
+  /// The block that is being shown, and the one before it (blocks have one more byte than they need, a zero, so that a
+  /// %s conversion always finds the end of its string).
+  var cur = [UInt8]()
+  var sav = [UInt8]()
+  /// What is waiting to be written to standard output.
+  var pending = [UInt8]()
+  /// The input.
+  let input = HexInput()
   
 
   
@@ -219,6 +223,8 @@ final class hexdump : ShellCommand {
      */
     
     var opts = options!
+    // (what was produced is written, however the run ends)
+    defer { flushOutput() }
 
 #if !(os(macOS) || targetEnvironment(macCatalyst))
     caph_cache_catpages()

@@ -37,7 +37,6 @@ import CMigration
 
 import Darwin
 
-let D_TAPE = 1
 
 
     extension hexdump {
@@ -54,7 +53,9 @@ let D_TAPE = 1
             //    var savech: u_char, savebp: u_char?
             
             //    var savech = 0
-            while var bp = try get(&opts) {
+            while try get(&opts) {
+                // where in the block the conversion is
+                var bp = 0
                 let savebp = bp
                 let saveaddress = address
                 for fs in fsArray {
@@ -78,13 +79,13 @@ let D_TAPE = 1
                                 if (cnt == 1 && pr.nospace) {
                                     fmt = String( pr.fmt.dropLast() )
                                 }
-                                print(fmt: fmt, pr: &pr, bp: UnsafeRawPointer(bp))
+                                print(fmt: fmt, pr: &pr, bp: bp)
                                 //              if (cnt == 1 && pr.nospace != nil) {
                                 //                pr.nospace = savech
                                 //              }
                                 
                                 address += Int64(pr.bcnt)
-                                bp = bp.advanced(by: pr.bcnt)
+                                bp += pr.bcnt
                             }
                         }
                     }
@@ -102,9 +103,9 @@ let D_TAPE = 1
                 for pr in endfu?.prArray ?? [] {
                     switch(pr.flags) {
                     case .F_ADDRESS:
-                        let _  = withVaList([quad_t(eaddress)]) { vprintf(pr.fmt, $0) }
+                        put(pr.fmt.cFormat(Int64(eaddress)))
                     case .F_TEXT:
-                        Swift.print(pr.fmt!, terminator: "")
+                        put(pr.fmt!)
                     default:
                         break
                     }
@@ -112,98 +113,72 @@ let D_TAPE = 1
             }
         }
         
-        func print(fmt: String, pr: inout PR, bp: UnsafeRawPointer) {
-            //    var ldbl: long double
-            //    var f8: Double
-            //    var f4: Float
-            //    var s2: Int16
-            //    var s8: Int8
-            //    var s4: Int32
-            // var u2: UInt16
-            //    var u4: UInt32
-            //    var u8: UInt64
-            // var blocksize: Int64 = 0        /* data block size */
-            
+        /// The integer of the size at `offset` in the block (in the byte order of this machine, which is little-endian).
+        func load<T: FixedWidthInteger>(_ offset: Int, as type: T.Type) -> T {
+            var value: T = 0
+            for i in (0..<(T.bitWidth / 8)).reversed() {
+                value = value << 8 | T(truncatingIfNeeded: cur[offset + i])
+            }
+            return value
+        }
+
+        func print(fmt: String, pr: inout PR, bp: Int) {
             switch(pr.flags) {
             case .F_ADDRESS:
-//                let _ = withVaList([address as quad_t]) { vprintf(fmt, $0) }
-                let s = fmt.cFormat(quad_t(address))
-                Swift.print(s, terminator: "")
+                put(fmt.cFormat(Int64(address)))
             case .F_BPAD:
-                "".withCString {
-                    let _ = withVaList([$0]) { vprintf(fmt, $0 ) }
-                }
+                put(formatText(fmt, [], character: false))
             case .F_C:
-                conv_c(pr: &pr, p: bp, bufsize: Int(eaddress != 0 ? eaddress - address :
+                conv_c(pr: &pr, bp: bp, bufsize: Int(eaddress != 0 ? eaddress - address :
                                                         Int64(blocksize) - address % Int64(blocksize)))
             case .F_CHAR:
-                let _ = withVaList([bp.assumingMemoryBound(to: CChar.self).pointee]) { vprintf(fmt, $0) }
+                put(formatText(fmt, [cur[bp]], character: true))
             case .F_DBL:
                 switch(pr.bcnt) {
                 case 4:
-                    var f4 : Float = 0
-                    bcopy(bp, &f4, MemoryLayout.size(ofValue: f4))
-                    let _ = withVaList([f4]) { vprintf(fmt, $0) }
+                    put(fmt.cFormat(Double(Float(bitPattern: load(bp, as: UInt32.self)))))
                 case 8:
-                    var f8 : Double = 0
-                    bcopy(bp, &f8, MemoryLayout.size(ofValue: f8))
-                    let _ = withVaList([f8]) { vprintf(fmt, $0) }
+                    put(fmt.cFormat(Double(bitPattern: load(bp, as: UInt64.self))))
                 default:
-                    // FIXME: there is no such thing as long double
-                    /*        if (pr.bcnt == sizeof(long double)) {
-                     bcopy(bp, &ldbl, MemoryLayout.size(ofValue: ldbl))
-                     let _ = withVaList([ldbl]) { vprintf(fmt, $0) }
-                     }
-                     */
+                    // (there is no such thing as long double here)
                     break
                 }
             case .F_INT:
                 switch(pr.bcnt) {
                 case 1:
-                    let b = bp.assumingMemoryBound(to: Int8.self).pointee
-                    let _ = withVaList([quad_t(b)]) { vprintf(fmt, $0) }
+                    put(fmt.cFormat(Int64(Int8(bitPattern: cur[bp]))))
                 case 2:
-                    var s2 : Int16 = 0
-                    bcopy(bp, &s2, MemoryLayout.size(ofValue: s2))
-                    let _ = withVaList([quad_t(s2)]) { vprintf(fmt, $0) }
+                    put(fmt.cFormat(Int64(Int16(bitPattern: load(bp, as: UInt16.self)))))
                 case 4:
-                    var s4 : Int32 = 0
-                    bcopy(bp, &s4, MemoryLayout.size(ofValue: s4))
-                    let _ = withVaList([quad_t(s4)]) { vprintf(fmt, $0) }
+                    put(fmt.cFormat(Int64(Int32(bitPattern: load(bp, as: UInt32.self)))))
                 case 8:
-                    var s8 : Int64 = 0
-                    bcopy(bp, &s8, MemoryLayout.size(ofValue: s8))
-                    let _ = withVaList([s8]) { vprintf(fmt, $0) }
+                    put(fmt.cFormat(Int64(bitPattern: load(bp, as: UInt64.self))))
                 default:
                     fatalError("F_INT bcnt value not possible")
                 }
             case .F_P:
-                let r = bp.assumingMemoryBound(to: CUnsignedChar.self).pointee
-                let rx : CUnsignedChar = (isprint(Int32(r) ) != 0 && isascii(Int32(r)) != 0) ? r : Character(".").asciiValue!
-                let _ = withVaList([rx]) { vprintf(fmt, $0) }
+                let r = cur[bp]
+                // (only the printable ASCII characters are shown as themselves)
+                put(formatText(fmt, [(0x20...0x7e).contains(r) ? r : UInt8(ascii: ".")], character: true))
             case .F_STR:
-                let _ = withVaList( [bp.assumingMemoryBound(to: CChar.self)]) { vprintf(fmt, $0) }
+                // the string is what is there up to a NUL (there is always one, after the block)
+                var end = bp
+                while cur[end] != 0 { end += 1 }
+                put(formatText(fmt, Array(cur[bp..<end]), character: false))
             case .F_TEXT:
-                Swift.print(fmt, terminator: "")
+                put(fmt)
             case .F_U:
-                conv_u(pr: &pr, bp: bp.assumingMemoryBound(to: CUnsignedChar.self).pointee)
+                conv_u(pr: &pr, bp: cur[bp])
             case .F_UINT:
                 switch(pr.bcnt) {
                 case 1:
-                    let u1 = bp.assumingMemoryBound(to: UInt8.self).pointee
-                    let _ = withVaList([u_quad_t(u1)]) { vprintf(fmt, $0) }
+                    put(fmt.cFormat(UInt64(cur[bp])))
                 case 2:
-                    var u2 : UInt16 = 0
-                    bcopy(bp, &u2, MemoryLayout.size(ofValue: u2))
-                    let _ = withVaList([u_quad_t(u2)]) { vprintf(fmt, $0) }
+                    put(fmt.cFormat(UInt64(load(bp, as: UInt16.self))))
                 case 4:
-                    var u4 : UInt32 = 0
-                    bcopy(bp, &u4, MemoryLayout.size(ofValue: u4))
-                    let _ = withVaList([u_quad_t(u4)]) { vprintf(fmt, $0 ) }
+                    put(fmt.cFormat(UInt64(load(bp, as: UInt32.self))))
                 case 8:
-                    var u8 : UInt64 = 0
-                    bcopy(bp, &u8, MemoryLayout.size(ofValue: u8))
-                    let _ = withVaList([u8]) { vprintf(fmt, $0) }
+                    put(fmt.cFormat(load(bp, as: UInt64.self)))
                 default:
                     fatalError("printing unsigned integer of unknown size not possible")
                 }
@@ -211,7 +186,7 @@ let D_TAPE = 1
                 fatalError("print unknown type not possible")
             }
         }
-        
+
         /*
          * Remove all conversion flags; '-' is the only one valid
          * with %s, and it's not useful here.
@@ -232,23 +207,18 @@ let D_TAPE = 1
             pr.fmt = String(p3)
         }
         
-      func get(_ opts : inout CommandOptions) throws(CmdErr) -> UnsafeMutableRawPointer? {
+      /// Reads the next block into `cur`; false when there is none (the input is used up).
+      func get(_ opts : inout CommandOptions) throws(CmdErr) -> Bool {
             var n: Int
-            //    var need: Int, nread: Int
             var valid_save = false
-            //    var tmpp: u_char?
-            
-            
-            if curp == nil {
+
+            if cur.isEmpty {
                 // one extra zero byte, so that a %s conversion always finds the end of its string
-                curp = calloc(1, blocksize + 1)
-                savp = calloc(1, blocksize + 1)
+                cur = [UInt8](repeating: 0, count: blocksize + 1)
+                sav = cur
             } else {
-                swap(&curp, &savp)
-                //      tmpp = curp
-                //      curp = savp
-                //      savp = tmpp
-                address += off_t(blocksize)
+                swap(&cur, &sav)
+                address += Int64(blocksize)
                 valid_save = true
             }
             var need = blocksize
@@ -261,26 +231,31 @@ let D_TAPE = 1
               }
                 if (length == 0) || (ateof && !nn) {
                     if odmode && address < skip {
+                        flushOutput()
                         errx(1, "cannot skip past end of input")
                     }
                     if need == blocksize {
-                        return nil
+                        return false
                     }
-                  if (need == 0) && opts.vflag != .ALL && valid_save && bcmp(curp, savp, nread) == 0 {
+                  if (need == 0) && opts.vflag != .ALL && valid_save && cur[..<nread] == sav[..<nread] {
                       if opts.vflag != .DUP {
-                            Swift.print("*")
+                            put("*\n")
                         }
-                        return nil
+                        return false
                     }
-                    bzero(curp!.advanced(by: nread), need)
+                    for i in nread..<(nread + need) {
+                        cur[i] = 0
+                    }
                     eaddress = address + Int64(nread)
-                    return curp
+                    return true
                 }
-                n = fread(curp!.advanced(by: nread), 1 /* was sizeof(u_char) */,
-                          length == -1 ? need : min(length, need), stdin)
+                let data = input.read(length == -1 ? need : min(length, need))
+                n = data.count
+                cur.replaceSubrange(nread..<(nread + n), with: data)
                 if n == 0 {
-                    if (ferror(stdin) != 0) {
-                        warn(lastFile ?? "stdin")
+                    if let e = input.error {
+                        flushOutput()
+                        warnc(e.rawValue, lastFile ?? "stdin")
                     }
                     ateof = true
                     continue
@@ -291,14 +266,14 @@ let D_TAPE = 1
                 }
                 need -= n
                 if need == 0 {
-                  if opts.vflag == .ALL || opts.vflag == .FIRST || !valid_save || bcmp(curp, savp, blocksize) != 0 {
+                  if opts.vflag == .ALL || opts.vflag == .FIRST || !valid_save || cur[..<blocksize] != sav[..<blocksize] {
                     if opts.vflag == .DUP || opts.vflag == .FIRST {
                       opts.vflag = .WAIT
                         }
-                    return curp
+                    return true
                     }
                   if opts.vflag == .WAIT {
-                        Swift.print("*")
+                        put("*\n")
                     }
                   opts.vflag = .DUP
                     address += Int64(blocksize)
@@ -313,27 +288,12 @@ let D_TAPE = 1
         
         // Only used for multibyte mode: reads up to nbytes ahead from the input and pushes them back,
         // returning how many there were.
-        func peek(_ buf: UnsafeMutableRawPointer, _ nbytes: Int) -> Int {
+        func peek(_ nbytes: Int) -> [UInt8] {
           var nbytes = nbytes
-          let b = buf.assumingMemoryBound(to: UInt8.self)
           if length != -1 && nbytes > length {
             nbytes = length
           }
-          var nread = 0
-          while nread < nbytes {
-            let c = getchar()
-            if c == EOF {
-              break
-            }
-            b[nread] = UInt8(truncatingIfNeeded: c)
-            nread += 1
-          }
-          var n = nread
-          while n > 0 {
-            n -= 1
-            ungetc(Int32(b[n]), stdin)
-          }
-          return nread
+          return input.peek(nbytes)
         }
         
         // start reading the next file (argument)
@@ -345,8 +305,9 @@ let D_TAPE = 1
             while true {
               if let aa = opts.args.first {
                     didStdin = true
-                    if ((freopen(aa, "r", stdin)) == nil) {
-                        warn(aa)
+                    if let e = input.open(aa) {
+                        flushOutput()
+                        warnc(e.rawValue, aa)
                         exitval = 1
                         opts.args = opts.args.dropFirst()
                         continue
@@ -375,68 +336,50 @@ let D_TAPE = 1
         }
         
         func doskip(fname: String, statok: Bool) {
-            var type: Int = 0
-            var sb = stat()
-            
+            var sb: Stat? = nil
+
             if statok {
-                if (fstat(fileno(stdin), &sb) != 0) {
-                    err(1, fname)
+                do {
+                    sb = try input.stat()
+                } catch {
+                    flushOutput()
+                    warnc(error.code, fname)
+                    exit(1)
                 }
-                //      if S_ISREG(sb.st_mode) && skip > sb.st_size {
-                if (sb.st_mode & S_IFMT) == S_IFREG && skip > sb.st_size {
-                    address += sb.st_size
-                    skip -= sb.st_size
+                if let sb, sb.type == .regular && skip > sb.size {
+                    address += sb.size
+                    skip -= sb.size
                     return
                 }
             }
-            if !statok ||
-                //        S_ISFIFO(sb.st_mode) ||
-                (sb.st_mode & S_IFMT == S_IFIFO) ||
-                (sb.st_mode & S_IFMT == S_IFSOCK) {
+            if !statok || sb?.type == .fifo || sb?.type == .socket {
                 noseek()
                 return
             }
-            
-            let FIODTYPE = _IOR("f", 122, CInt.self)
-            
-            if (sb.st_mode & S_IFMT) == S_IFCHR ||
-                (sb.st_mode & S_IFMT) == S_IFBLK {
-                if (ioctl(fileno(stdin), UInt(FIODTYPE), &type) != 0) {
-                    err(1, fname)
-                }
-                if ((type & D_TAPE) != 0) {
-                    noseek()
-                    return
-                }
-            }
-            if (fseeko(stdin, skip, SEEK_SET) != 0) {
+
+            // (a device is sought like a file: where that can't be done, the bytes are read)
+            if !input.seek(to: skip) {
                 noseek()
                 return
             }
             address += skip
             skip = 0
         }
-        
+
         func noseek() {
             // read and discard `skip` bytes (or as many as there are)
-            var count : off_t = 0
+            var count : Int64 = 0
             while count < skip {
-                if getchar() == EOF {
+                let got = input.read(Int(min(skip - count, 65536))).count
+                if got == 0 {
                     break
                 }
-                count += 1
+                count += Int64(got)
             }
             address += count
             skip -= count
         }
         
     }
-    
-    func _IOR<T>(_ g : Character, _ n : UInt32, _ t : T.Type) -> UInt32 {
-        return _IOC(IOC_OUT, UInt32(g.asciiValue!), n,  MemoryLayout<T>.size)
-    }
-    
-    func _IOC(_ ino : UInt32, _ group : UInt32, _ num : UInt32, _ len : Int) -> UInt32 {
-        return (ino | ((UInt32(len) & UInt32(IOCPARM_MASK)) << 16) | ((group) << 8) | (num))
-    }
+
 

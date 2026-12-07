@@ -88,14 +88,10 @@ extension hexdump {
       case "s":
         let oa = optarg
         // the suffix is whatever follows the number, so it has to be read while the C string is alive
-        var (lskip, suffix) : (Int64, Character?) = oa.withCString { cs in
-          var end: UnsafeMutablePointer<CChar>? = nil
-          let v = strtoll(cs, &end, 0)
-          if let end, end.pointee != 0 {
-            return (v, Character(UnicodeScalar(UInt8(bitPattern: end.pointee))))
-          }
-          return (v, nil)
-        }
+        let digits = Array(oa.utf8)
+        let scanned = scanSigned(digits)
+        var lskip = Int64(scanned.value)
+        let suffix: Character? = scanned.consumed < digits.count ? Character(UnicodeScalar(digits[scanned.consumed])) : nil
         if lskip < 0 {
           errx(1, "\(oa): bad skip value")
         }
