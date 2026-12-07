@@ -35,8 +35,6 @@
 
 import CMigration
 
-import Darwin
-
 extension hexdump {
   func newsyntax(_ opts : inout CommandOptions) throws {
     
@@ -77,7 +75,7 @@ extension hexdump {
       case "n":
         let oa = optarg
         // atoi(3): anything that isn't a leading number counts as 0
-        let length = Int(atoi(oa))
+        let length = atoi(oa)
         if length < 0 {
           errx(1, "\(oa): bad length value")
         }

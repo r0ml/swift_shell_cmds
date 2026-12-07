@@ -40,8 +40,6 @@ let spec = ".#-+ 0123456789"
 
 extension hexdump {
   func addfile(_ name: String) throws {
-    //   var p: UnsafeMutablePointer<CUnsignedChar>?
-    //   var fp: UnsafeMutablePointer<FILE>?
     // var ch: Int32
     
     guard let contents = try? FilePath(name).readAsString() else {
@@ -126,14 +124,12 @@ extension hexdump {
   
   
   func size(fs: FS) -> Int {
-//    var fu: UnsafeMutablePointer<FU>?
 //    var bcnt: Int,
 
 
     // figure out the data block size needed for each format unit
 
     var cursize: Int = 0
-//    var fmt: UnsafeMutablePointer<CUnsignedChar>?
 //    var prec: Int32 = 0
     
 //    cursize = 0
@@ -208,9 +204,6 @@ extension hexdump {
 //    var pr: PR?
 //    var nextpr: PR?
 //    var fu: FU?
-//    var p1: UnsafeMutablePointer<UInt8>?
-//    var p2: UnsafeMutablePointer<UInt8>?
-//    var fmtp: UnsafeMutablePointer<UInt8>?
 //    var savech: CChar
     var cs: String = ""
     

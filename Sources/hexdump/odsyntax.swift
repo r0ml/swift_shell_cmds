@@ -35,8 +35,6 @@
 
 import CMigration
 
-import Darwin
-
 
 let PADDING = "         "
 let TYPE_OFFSET = 7
@@ -119,7 +117,7 @@ extension hexdump {
           errx(1, "\(optarg): invalid skip amount")
         }
       case "N":
-        length = Int(atoi(optarg))
+        length = atoi(optarg)
         if length <= 0 {
           errx(1, "\(optarg): invalid length")
         }

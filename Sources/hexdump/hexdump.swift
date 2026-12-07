@@ -72,7 +72,6 @@ enum prOptions  {
 }
 
 class PR {
-//    var nextpr: UnsafeMutablePointer<PR>?
   var flags: prOptions = .F_UNSET
     var bcnt: Int = 0
   var cchar: String.Index!
@@ -93,8 +92,6 @@ struct fuOptions : OptionSet {
 
 // format unit
 class FU {
-//    var nextfu: UnsafeMutablePointer<FU>?
-//    var nextpr: UnsafeMutablePointer<PR>?
   var prArray : [PR] = []
     var flags: fuOptions = []
     var reps: Int = 0
@@ -108,7 +105,6 @@ class FU {
 
 // Format specification
 class FS {
-//    var nextfs: UnsafeMutablePointer<FS>?
   var fmt : String // for debugging
   // format Units
   var fuArray : [FU] = []
