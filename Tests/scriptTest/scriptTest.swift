@@ -26,9 +26,9 @@ import Darwin
 
   @Test("Ignore tcgetattr() failure when input is a regular file") func from_file_body() async throws {
     let infil = try tmpfile("empty", [UInt8]())
-    let outfil = "output"
-    defer { rm(infil) }
-    let a = try await tryInput("script", [outfil], infil )
+    let outfil = try tmpfile("script_output")
+    defer { rm(infil, outfil) }
+    let a = try await tryInput("script", [outfil.string], infil )
     #expect(a == 0)
     
   }

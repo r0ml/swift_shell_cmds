@@ -107,6 +107,12 @@ final class WhereisFixtures {
   let cmd = "whereis"
   let suiteBundle = "shell_cmds_whereisTest"
 
+  /// The results were recorded with no MANPATH; one the test runner has set (as `swift test` does) would be passed
+  /// to the command as well.
+  init() {
+    Environment["MANPATH"] = nil
+  }
+
   @Test(arguments: whereisRecordedResults)
   func matchesTheSystem(_ recorded: ([String], Int, String, String)) async throws {
     let (args, status, output, error) = recorded

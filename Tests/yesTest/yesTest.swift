@@ -16,19 +16,10 @@ struct YesRun {
   let cmd = "yes"
   let suiteBundle = "shell_cmds_yesTest"
 
-  func yesExecutable() throws -> String {
-    if let wd = Environment["XCTestBundlePath"] {
-      let p = Environment["PATH"] ?? ""
-      try Environment.setenv("PATH", "\(FilePath(wd).removingLastComponent().string):\(p)")
-    }
-    guard let path = searchPath(for: cmd) else { throw POSIXErrno(ENOENT) }
-    return path
-  }
-
   /// Runs yes with the arguments, reads `count` bytes of its output, and closes the pipe.  With `ignoringPipe` the
   /// signal for a pipe with no reader is ignored, as a shell can arrange.
   func runYes(_ args: [String], reading count: Int = 100_000, ignoringPipe: Bool = false) throws -> YesRun {
-    let path = try yesExecutable()
+    let path = try commandPath()
     var out: [Int32] = [0, 0]
     var err: [Int32] = [0, 0]
     guard pipe(&out) == 0, pipe(&err) == 0 else { throw POSIXErrno(errno) }

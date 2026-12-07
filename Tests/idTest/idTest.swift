@@ -83,10 +83,10 @@ import Darwin
 
   /// A link called `name` that points at the id built next to the test bundle (which is how Xcode runs the tests).
   static func link(_ name: String) -> String {
-    guard let bundle = Environment["XCTestBundlePath"] else {
+    guard let products = productsDirectory() else {
       return name
     }
-    let id = FilePath(bundle).removingLastComponent().appending("id")
+    let id = products.appending("id")
     let dir = FilePath(Environment["TMPDIR"] ?? "/tmp").appending("id_links_\(getpid())")
     try? dir.createDirectory(FilePermissions(rawValue: 0o755))
     let l = dir.appending(name)

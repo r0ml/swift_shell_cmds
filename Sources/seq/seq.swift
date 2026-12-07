@@ -35,8 +35,6 @@
 
 import CMigration
 
-import Darwin
-
 @main final class seq : ShellCommand {
 
   struct CommandOptions {
@@ -97,7 +95,8 @@ import Darwin
           errflg += 1
         }
       } catch {
-        fputs("\(error.message)\n", stderr)
+        var se = FileDescriptor.standardError
+        print(error.message, to: &se)
         errflg += 1
       }
     }
@@ -262,22 +261,21 @@ import Darwin
   ///  exit if string is not a valid double, or if converted value would
   ///  cause overflow or underflow
   func e_atof(_ num: String) -> Double {
-    var endp: UnsafeMutablePointer<CChar>? = nil
-    errno = 0
-    var dbl = num.withCString { strtod($0, &endp) }
-    let failure = errno
+    let text = Array(num.utf8)
+    let scan = scanFloating(text)
+    var dbl = scan.value
 
-    if failure == ERANGE {
+    if scan.outOfRange {
       /* under or overflow */
-      warnc(ERANGE, num)
+      warnc(Errno.outOfRange.rawValue, num)
       exit(2)
-    } else if let endp, endp.pointee != 0 {
+    } else if scan.consumed < text.count {
       /* "junk" left in number */
       errx(2, "invalid floating point argument: \(num)")
     }
 
     /* zero shall have no sign */
-    if dbl == -0.0 {
+    if dbl == 0 {
       dbl = 0
     }
     return dbl
@@ -298,28 +296,69 @@ import Darwin
     return places
   }
 
-  /// The C library's formatting of one double with a format the caller has checked.
-  func format(_ fmt: [UInt8], _ value: Double) -> [UInt8] {
-    let specification = fmt + [0]
-    var text = [UInt8]()
-    specification.withUnsafeBufferPointer { p in
-      p.baseAddress!.withMemoryRebound(to: CChar.self, capacity: p.count) { f in
-        let needed = withVaList([value]) { vsnprintf(nil, 0, f, $0) }
-        if needed < 0 { return }
-        var buffer = [UInt8](repeating: 0, count: Int(needed) + 1)
-        buffer.withUnsafeMutableBytes { raw in
-          raw.baseAddress!.withMemoryRebound(to: CChar.self, capacity: raw.count) { b in
-            _ = withVaList([value]) { vsnprintf(b, raw.count, f, $0) }
-          }
-        }
-        text = Array(buffer.prefix(Int(needed)))
-      }
+  /// A format with conversions for a double, taken apart: the bytes that are written as they are (they need not be
+  /// text), and the conversions, each of which the C library's formatting is given.
+  struct DoubleFormat {
+    enum Piece {
+      case literal([UInt8])
+      case conversion(String)
     }
-    return text
+    var pieces = [Piece]()
+
+    init(_ fmt: [UInt8]) {
+      var literal = [UInt8]()
+      var i = 0
+      while i < fmt.count {
+        let c = fmt[i]
+        if c != UInt8(ascii: "%") {
+          literal.append(c)
+          i += 1
+        } else if i + 1 < fmt.count && fmt[i + 1] == UInt8(ascii: "%") {
+          literal.append(c)
+          i += 2
+        } else {
+          // the conversion ends with the first of the floating point conversion letters
+          var j = i + 1
+          while j < fmt.count && !"AaEeFfGg".utf8.contains(fmt[j]) { j += 1 }
+          if j >= fmt.count { j = fmt.count - 1 }
+          if !literal.isEmpty { pieces.append(.literal(literal)); literal = [] }
+          pieces.append(.conversion(String(decoding: fmt[i...j], as: UTF8.self)))
+          i = j + 1
+        }
+      }
+      if !literal.isEmpty { pieces.append(.literal(literal)) }
+    }
+
+    func apply(_ value: Double) -> [UInt8] {
+      var out = [UInt8]()
+      for piece in pieces {
+        switch piece {
+        case .literal(let bytes): out += bytes
+        case .conversion(let spec): out += Array(spec.cFormat([value]).utf8)
+        }
+      }
+      return out
+    }
   }
 
+  func format(_ fmt: [UInt8], _ value: Double) -> [UInt8] {
+    DoubleFormat(fmt).apply(value)
+  }
+
+  /// What is waiting to be written to standard output.
+  var pending = [UInt8]()
+
   func put(_ bytes: [UInt8]) {
-    bytes.withUnsafeBufferPointer { _ = fwrite($0.baseAddress, 1, $0.count, stdout) }
+    pending += bytes
+    if pending.count >= 65536 {
+      flush()
+    }
+  }
+
+  func flush() {
+    // (a write that fails is of no concern)
+    _ = try? FileDescriptor.standardOutput.writeAll(pending)
+    pending.removeAll(keepingCapacity: true)
   }
 
   /// generate_format - create a format string
@@ -336,9 +375,9 @@ import Darwin
 
     /* figure out "last" value printed */
     if first > last {
-      last = first.addingProduct(-incr, floor((first - last) / incr))
+      last = first.addingProduct(-incr, ((first - last) / incr).rounded(.down))
     } else {
-      last = first.addingProduct(incr, floor((last - first) / incr))
+      last = first.addingProduct(incr, ((last - first) / incr).rounded(.down))
     }
 
     var buf = format(defaultFormat, incr)
@@ -421,22 +460,13 @@ import Darwin
       fmt = generate_format(first, incr, last, opts.equalize, opts.pad)
     }
 
-    // the format as a C string, and room for the usual line
-    let cfmt = fmt.map { CChar(bitPattern: $0) } + [0]
-    var scratch = [CChar](repeating: 0, count: 512)
+    let numberFormat = DoubleFormat(fmt)
 
     var step = 1.0
     var cur = first
     var lastShown = 0.0
     while incr > 0 ? cur <= last : cur >= last {
-      let n = scratch.withUnsafeMutableBufferPointer { b in
-        withVaList([cur]) { Int(vsnprintf(b.baseAddress, b.count, cfmt, $0)) }
-      }
-      if n >= 0 && n < scratch.count {
-        scratch.withUnsafeBufferPointer { _ = fwrite($0.baseAddress, 1, n, stdout) }
-      } else {
-        put(format(fmt, cur))
-      }
+      put(numberFormat.apply(cur))
       put(opts.separator)
       lastShown = cur
       // fused, as the C compiler does it
@@ -459,5 +489,6 @@ import Darwin
     if let term = opts.terminator {
       put(term)
     }
+    flush()
   }
 }

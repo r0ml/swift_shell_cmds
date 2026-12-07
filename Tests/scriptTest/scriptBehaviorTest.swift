@@ -87,20 +87,10 @@ func scriptRecords(_ bytes: [UInt8]) -> [ScriptRecord] {
 
     """
 
-  /// The path of the script under test, found the way `run` finds it.
-  func scriptExecutable() throws -> String {
-    if let wd = Environment["XCTestBundlePath"] {
-      let p = Environment["PATH"] ?? ""
-      try Environment.setenv("PATH", "\(FilePath(wd).removingLastComponent().string):\(p)")
-    }
-    guard let path = searchPath(for: cmd) else { throw POSIXErrno(ENOENT) }
-    return path
-  }
-
   /// Runs script with a terminal (with 30 rows and 100 columns) as its standard input, output and error, sending
   /// `input` once the session has started.  Returns the exit status and what was shown on the terminal.
   func runOnTerminal(_ args: [String], in d: ScriptDirectory, input: [UInt8] = [], after marker: String = "") throws -> (Int32, [UInt8]) {
-    let path = try scriptExecutable()
+    let path = try commandPath()
     let master = posix_openpt(O_RDWR | O_NOCTTY)
     guard master >= 0, grantpt(master) == 0, unlockpt(master) == 0, let slaveName = ptsname(master) else {
       throw POSIXErrno(errno)

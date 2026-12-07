@@ -288,7 +288,7 @@ struct Holder {
     let h = d.hold("f")
     defer { d.remove("f", "out") }
     let process = DarwinProcess()
-    _ = try await process.launch(try await lockfExecutable(), args: opts + ["f", "sh", "-c", "echo got > out"], cd: d.directory)
+    _ = try await process.launch(try commandPath(), args: opts + ["f", "sh", "-c", "echo got > out"], cd: d.directory)
     try await Task.sleep(for: .milliseconds(600))
     // it is still waiting: nothing has been run
     #expect(!d.exists("out"))
@@ -363,7 +363,7 @@ struct Holder {
   func terminated(_ keeping: Bool) async throws {
     let d = LockDirectory()
     defer { d.remove("f", "pid") }
-    let lockfPath = try await lockfExecutable()
+    let lockfPath = try commandPath()
     let process = DarwinProcess()
     let pid = try await process.launch(lockfPath, args: (keeping ? ["-k"] : []) + ["f", "sh", "-c", "echo $$ > pid; sleep 10"],
                                        cd: d.directory)
@@ -392,7 +392,7 @@ struct Holder {
   func interruptsAreIgnored(_ sig: Int32) async throws {
     let d = LockDirectory()
     defer { d.remove("f", "ready") }
-    let lockfPath = try await lockfExecutable()
+    let lockfPath = try commandPath()
     let process = DarwinProcess()
     let pid = try await process.launch(lockfPath, args: "f", "sh", "-c", "touch ready; sleep 1; exit 3", cd: d.directory)
     for _ in 0..<100 where !d.exists("ready") {
@@ -403,13 +403,4 @@ struct Holder {
     #expect(result.code == 3)
   }
 
-  /// The path of the lockf under test, found the way `run` finds it.
-  func lockfExecutable() async throws -> String {
-    if let wd = Environment["XCTestBundlePath"] {
-      let p = Environment["PATH"] ?? ""
-      try Environment.setenv("PATH", "\(FilePath(wd).removingLastComponent().string):\(p)")
-    }
-    guard let path = searchPath(for: cmd) else { throw POSIXErrno(ENOENT) }
-    return path
-  }
 }

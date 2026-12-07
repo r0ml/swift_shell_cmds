@@ -15,20 +15,10 @@ import Darwin
     var text: String { String(decoding: output, as: UTF8.self) }
   }
 
-  /// The path of the printenv under test, found the way `run` finds it.
-  func printenvExecutable() throws -> String {
-    if let wd = Environment["XCTestBundlePath"] {
-      let p = Environment["PATH"] ?? ""
-      try Environment.setenv("PATH", "\(FilePath(wd).removingLastComponent().string):\(p)")
-    }
-    guard let path = searchPath(for: cmd) else { throw POSIXErrno(ENOENT) }
-    return path
-  }
-
   /// Runs printenv with exactly this environment (given as the raw entries, so that it can hold duplicates,
   /// entries with no equals sign, and bytes that aren't text) and returns what it wrote.
   func runWith(environment: [[UInt8]], args: [String] = []) throws -> Result {
-    let path = try printenvExecutable()
+    let path = try commandPath()
     var out: [Int32] = [0, 0], err: [Int32] = [0, 0]
     pipe(&out)
     pipe(&err)

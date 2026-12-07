@@ -175,22 +175,12 @@ final class PwdTree {
 
   // MARK: a directory that is gone
 
-  /// The path of the pwd under test, found the way `run` finds it.
-  func pwdExecutable() throws -> String {
-    if let wd = Environment["XCTestBundlePath"] {
-      let p = Environment["PATH"] ?? ""
-      try Environment.setenv("PATH", "\(FilePath(wd).removingLastComponent().string):\(p)")
-    }
-    guard let path = searchPath(for: cmd) else { throw POSIXErrno(ENOENT) }
-    return path
-  }
-
   @Test(arguments: [[String](), ["-P"], ["-L"]])
   func workingDirectoryThatNoLongerExists(_ args: [String]) async throws {
     let t = PwdTree()
     defer { t.remove() }
     t.directory("doomed")
-    let path = try pwdExecutable()
+    let path = try commandPath()
     let script = "rmdir \"$PWD\" && exec \"$0\" \"$@\""
     let result = try await DarwinProcess().run("/bin/sh", args: ["-c", script, path] + args, env: ["PWD": t.path("doomed")],
                                                cd: FilePath(t.path("doomed")))
@@ -205,7 +195,7 @@ final class PwdTree {
   func workingDirectoryLongerThanPathMax(_ args: [String]) async throws {
     let t = PwdTree()
     defer { t.remove() }
-    let path = try pwdExecutable()
+    let path = try commandPath()
     // six levels of 200 characters make a path of well over a thousand bytes (the system pwd can't show it)
     let script = "d=$(printf 'a%.0s' $(seq 1 200)); for i in 1 2 3 4 5 6; do mkdir $d && cd $d || exit 9; done; exec \"$0\" \"$@\""
     let result = try await DarwinProcess().run("/bin/sh", args: ["-c", script, path] + args, env: [:], cd: FilePath(t.path("")))

@@ -51,16 +51,6 @@ final class TeeDirectory {
   let cmd = "tee"
   let suiteBundle = "shell_cmds_teeTest"
 
-  /// The path of the tee under test, found the way `run` finds it.
-  func teeExecutable() throws -> String {
-    if let wd = Environment["XCTestBundlePath"] {
-      let p = Environment["PATH"] ?? ""
-      try Environment.setenv("PATH", "\(FilePath(wd).removingLastComponent().string):\(p)")
-    }
-    guard let path = searchPath(for: cmd) else { throw POSIXErrno(ENOENT) }
-    return path
-  }
-
   // MARK: usage
 
   @Test(arguments: ["-z", "-x", "-?", "-aq"])
@@ -208,7 +198,7 @@ final class TeeDirectory {
 
   /// Starts tee with pipes for its input and output.
   func start(_ args: [String], in d: TeeDirectory) throws -> (pid: pid_t, input: Int32, output: Int32) {
-    let path = try teeExecutable()
+    let path = try commandPath()
     var inPipe: [Int32] = [0, 0]
     var outPipe: [Int32] = [0, 0]
     guard pipe(&inPipe) == 0, pipe(&outPipe) == 0 else { throw POSIXErrno(errno) }

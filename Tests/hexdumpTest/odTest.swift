@@ -13,10 +13,10 @@ import Darwin
   let suiteBundle = "shell_cmds_hexdumpTest"
 
   static let odLink : String = {
-    guard let bundle = Environment["XCTestBundlePath"] else {
+    guard let products = productsDirectory() else {
       return "od"
     }
-    let hexdump = FilePath(bundle).removingLastComponent().appending("hexdump")
+    let hexdump = products.appending("hexdump")
     let dir = FilePath(Environment["TMPDIR"] ?? "/tmp").appending("hexdump_od_\(getpid())")
     try? dir.removeTree()
     try? dir.createDirectory(FilePermissions(rawValue: 0o755))

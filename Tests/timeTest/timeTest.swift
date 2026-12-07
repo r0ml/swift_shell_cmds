@@ -63,7 +63,9 @@ import ShellTesting
   }
   
   @Test("check that the -o flag pushes all output to the file") func check_l_stats() async throws {
-    try await run(status: 0, error: "", args: "-o", "time_stats", "-l", "true")
+    let stats = try tmpfile("time_stats")
+    defer { rm(stats) }
+    try await run(status: 0, error: "", args: "-o", stats.string, "-l", "true")
   }
   
 }

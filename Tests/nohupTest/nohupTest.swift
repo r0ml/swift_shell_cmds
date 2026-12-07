@@ -56,20 +56,10 @@ final class NohupDirectories {
 
   static let usageText = "usage: nohup [--] utility [arguments]\n"
 
-  /// The path of the nohup under test, found the way `run` finds it.
-  func nohupExecutable() throws -> String {
-    if let wd = Environment["XCTestBundlePath"] {
-      let p = Environment["PATH"] ?? ""
-      try Environment.setenv("PATH", "\(FilePath(wd).removingLastComponent().string):\(p)")
-    }
-    guard let path = searchPath(for: cmd) else { throw POSIXErrno(ENOENT) }
-    return path
-  }
-
   /// Runs nohup with a terminal as its standard output and standard error (what makes it write nohup.out).
   /// Returns the exit status.
   func runOnTerminal(_ args: [String], in d: NohupDirectories, home: String? = nil, noHome: Bool = false) throws -> Int32 {
-    let path = try nohupExecutable()
+    let path = try commandPath()
     let master = posix_openpt(O_RDWR | O_NOCTTY)
     guard master >= 0, grantpt(master) == 0, unlockpt(master) == 0, let slaveName = ptsname(master) else {
       throw POSIXErrno(errno)

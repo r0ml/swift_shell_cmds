@@ -14,16 +14,6 @@ import Darwin
 
     """
 
-  /// The path of the sleep under test, found the way `run` finds it.
-  func sleepExecutable() throws -> String {
-    if let wd = Environment["XCTestBundlePath"] {
-      let p = Environment["PATH"] ?? ""
-      try Environment.setenv("PATH", "\(FilePath(wd).removingLastComponent().string):\(p)")
-    }
-    guard let path = searchPath(for: cmd) else { throw POSIXErrno(ENOENT) }
-    return path
-  }
-
   // MARK: usage
 
   @Test(arguments: [[String](), ["inf"], ["1e999"], ["2147483648"], ["2147483647", "1"], ["--"]])
@@ -104,7 +94,7 @@ import Darwin
 
   /// Starts sleep with a pipe for its error output; the caller sends the signal and reads what came out.
   func startSleeping(_ args: [String]) throws -> (pid: pid_t, errorFD: Int32) {
-    let path = try sleepExecutable()
+    let path = try commandPath()
     var fds: [Int32] = [0, 0]
     guard pipe(&fds) == 0 else { throw POSIXErrno(errno) }
     var actions: posix_spawn_file_actions_t? = nil

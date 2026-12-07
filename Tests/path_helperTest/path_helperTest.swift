@@ -22,6 +22,12 @@ import ShellTesting
 @Suite("path_helper", .serialized) final class path_helperTest : ShellTest {
   let cmd = "path_helper"
   let suiteBundle = "shell_cmds_path_helperTest"
+
+  /// The tests say what MANPATH is for the command; one the test runner has set (as `swift test` does) would be
+  /// passed to the command as well.
+  init() {
+    Environment["MANPATH"] = nil
+  }
   
   @Test("empty PATH") func empty() async throws {
     let tdx = try tmpdir("empty")

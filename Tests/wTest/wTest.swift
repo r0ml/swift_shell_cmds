@@ -11,16 +11,6 @@ import Darwin
 
   let environment = ["LC_ALL": "C", "TZ": "UTC"]
 
-  /// The path of the w under test, found the way `run` finds it.
-  func wExecutable() throws -> String {
-    if let wd = Environment["XCTestBundlePath"] {
-      let p = Environment["PATH"] ?? ""
-      try Environment.setenv("PATH", "\(FilePath(wd).removingLastComponent().string):\(p)")
-    }
-    guard let path = searchPath(for: cmd) else { throw POSIXErrno(ENOENT) }
-    return path
-  }
-
   /// What a run came to: status, output and error output.
   struct Outcome: Equatable {
     var status: Int32
@@ -40,7 +30,7 @@ import Darwin
 
   /// The same arguments to ours and to the system's: what they say is the same.
   func sameAsTheSystem(_ args: [String], system: String = "/usr/bin/w", ours: String? = nil) async throws {
-    let path = try ours ?? wExecutable()
+    let path = try ours ?? commandPath()
     var last: (Outcome, Outcome)? = nil
     for _ in 0..<4 {
       let a = try await outcome(of: system, args)
@@ -116,7 +106,7 @@ import Darwin
 
   @Test(arguments: ["json", "xml,pretty", "bogus"])
   func optionsFromTheEnvironment(_ options: String) async throws {
-    let path = try wExecutable()
+    let path = try commandPath()
     for _ in 0..<4 {
       var a = environment
       a["LIBXO_OPTIONS"] = options
@@ -144,7 +134,7 @@ import Darwin
     mkdir(directory, 0o755)
     defer { unlink(directory + "/uptime"); rmdir(directory) }
     let link = directory + "/uptime"
-    #expect(symlink(try wExecutable(), link) == 0)
+    #expect(symlink(try commandPath(), link) == 0)
     try await sameAsTheSystem([], system: "/usr/bin/uptime", ours: link)
     try await sameAsTheSystem(["--libxo=json"], system: "/usr/bin/uptime", ours: link)
     try await sameAsTheSystem(["--libxo=xml,pretty"], system: "/usr/bin/uptime", ours: link)
