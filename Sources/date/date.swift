@@ -35,8 +35,6 @@
 
 import CMigration
 
-import locale_h
-
 import Darwin
 
 
@@ -226,11 +224,18 @@ import Darwin
       printisodate(lt, options.iso8601_subset)
     }
 
-    if options.format == rfc2822_format {
-      locale_h.setlocale(locale_h.LC_TIME, "C")
-    }
+    // (the RFC 2822 form has the English names, whatever the locale)
+    printdate(options.format == rfc2822_format ? formatRFC2822(lt) : formatTime(options.format, lt))
+  }
 
-    printdate(formatTime(options.format, lt))
+  /// "%a, %d %b %Y %T %z" with the names of days and months in English.
+  func formatRFC2822(_ lt: POSIXtime) -> String {
+    let days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    func two(_ n: Int) -> String { n < 10 ? "0\(n)" : "\(n)" }
+    let day = days.indices.contains(lt.weekday) ? days[lt.weekday] : "?"
+    let month = months.indices.contains(lt.month - 1) ? months[lt.month - 1] : "?"
+    return "\(day), \(two(lt.day)) \(month) \(lt.year) \(two(lt.hour)):\(two(lt.minute)):\(two(lt.second)) \(lt.formatted("%z"))"
   }
 
   /// strftime(3), with the additions of %N (nanoseconds) and no limit on the length of the result.
@@ -264,11 +269,13 @@ import Darwin
   }
 
   func printdate(_ buf: String) {
-    print(buf)
-    if fflush(stdout) != 0 {
-      err(1, "stdout")
+    do {
+      try FileDescriptor.standardOutput.writeAll(Array((buf + "\n").utf8))
+    } catch {
+      warnc((error as? Errno)?.rawValue ?? Errno.ioError.rawValue, "stdout")
+      exit(1)
     }
-    exit(EXIT_SUCCESS)
+    exit(0)
   }
 
   func printisodate(_ lt: POSIXtime, _ iso8601_subset: [iso8601_fmt]) {

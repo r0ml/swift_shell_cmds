@@ -32,9 +32,6 @@
 
 import CMigration
 
-// for setlocale, nl_langinfo, ttyname, winsize and ioctl
-import Darwin
-
 @main final class Who : ShellCommand {
   struct CommandOptions {
     var Hflag = false     // Write column headings
@@ -152,8 +149,6 @@ import Darwin
   let devices = "/dev/"
 
   func runCommand() throws(CmdErr) {
-    setlocale(LC_TIME, "")
-
     // (reading a named file also makes it the one that is looked in for the terminal of `who am i`)
     let records: [LoginRecord]
     do {
@@ -226,7 +221,7 @@ import Darwin
   }
 
   /// Whether the date is shown with the day first (in the locale).
-  lazy var d_first: Bool = nl_langinfo(D_MD_ORDER).pointee == CChar(UInt8(ascii: "d"))
+  lazy var d_first: Bool = dayPrecedesMonth
 
   func row(_ ut: Entry) {
     var state = UInt8(ascii: "?")
@@ -342,8 +337,8 @@ import Darwin
 
   func whoami() {
     var tty = "tty??"
-    if let name = ttyname(STDIN_FILENO) {
-      tty = String(cString: name)
+    if let name = FileDescriptor.standardInput.terminalName {
+      tty = name
       if tty.hasPrefix(devices) {
         tty = String(tty.dropFirst(devices.count))
       }
@@ -367,9 +362,8 @@ import Darwin
       }
       warnx("invalid COLUMNS environment variable ignored")
     }
-    var ws = winsize()
-    if ioctl(STDOUT_FILENO, UInt(0x4008_7468), &ws) != -1 {
-      return Int(ws.ws_col)
+    if let size = FileDescriptor.standardOutput.terminalSize {
+      return size.columns
     }
     return 80
   }
