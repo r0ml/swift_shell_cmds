@@ -13,15 +13,10 @@
  */
 
 import CMigration
-import Darwin
 
 /// Complaints end the program with status 2.
 func error(_ msg : String) -> Never {
   errx(2, msg)
-}
-
-func eaccess(_ path : String, _ mode : Int32) -> Int32 {
-  return faccessat(AT_FDCWD, path, mode, AT_EACCESS)
 }
 
 /* test(1) accepts the following grammar:
@@ -208,7 +203,6 @@ let opsm2: [t_op] = [
       throw CmdErr(1)
     }
 
-    setlocale(LC_CTYPE, "")
     argv = args.map { Optional($0) } + [nil]
     nargc = args.count - 1
     t_wp = 1
@@ -303,7 +297,7 @@ let opsm2: [t_op] = [
       case .STRNZ:
         return !operand.isEmpty
       case .FILTT:
-        return isatty(getn(operand)) != 0
+        return FileDescriptor(rawValue: getn(operand)).isTerminal
       default:
         return filstat(operand, n)
       }
@@ -360,59 +354,58 @@ let opsm2: [t_op] = [
     case .FILEQ:
       return equalf(opnd1, opnd2)
     default:
-      abort()
+      fatalError("not a binary operator")
     }
   }
 
   func filstat(_ nm: String, _ mode: token) -> Bool {
-    var s = stat()
-    if (mode == .FILSYM ? lstat(nm, &s) : stat(nm, &s)) != 0 {
+    // (the link itself, for -L)
+    guard let s = try? FilePath(nm).stat(followTargetSymlink: mode != .FILSYM) else {
       return false
     }
 
-    let type = s.st_mode & S_IFMT
     switch mode {
     case .FILRD:
-      return eaccess(nm, R_OK) == 0
+      return FilePath(nm).isAccessible(.read)
     case .FILWR:
-      return eaccess(nm, W_OK) == 0
+      return FilePath(nm).isAccessible(.write)
     case .FILEX:
       /* XXX work around eaccess(2) false positives for superuser */
-      if eaccess(nm, X_OK) != 0 {
+      if !FilePath(nm).isAccessible(.execute) {
         return false
       }
-      if type == S_IFDIR || geteuid() != 0 {
+      if s.type == .directory || UserID.effective.rawValue != 0 {
         return true
       }
-      return (s.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0
+      return !s.permissions.isDisjoint(with: [.ownerExecute, .groupExecute, .otherExecute])
     case .FILEXIST:
-      return eaccess(nm, F_OK) == 0
+      return FilePath(nm).isAccessible()
     case .FILREG:
-      return type == S_IFREG
+      return s.type == .regular
     case .FILDIR:
-      return type == S_IFDIR
+      return s.type == .directory
     case .FILCDEV:
-      return type == S_IFCHR
+      return s.type == .characterSpecial
     case .FILBDEV:
-      return type == S_IFBLK
+      return s.type == .blockSpecial
     case .FILFIFO:
-      return type == S_IFIFO
+      return s.type == .fifo
     case .FILSOCK:
-      return type == S_IFSOCK
+      return s.type == .socket
     case .FILSYM:
-      return type == S_IFLNK
+      return s.type == .symbolicLink
     case .FILSUID:
-      return (s.st_mode & S_ISUID) != 0
+      return s.permissions.contains(.setUserID)
     case .FILSGID:
-      return (s.st_mode & S_ISGID) != 0
+      return s.permissions.contains(.setGroupID)
     case .FILSTCK:
-      return (s.st_mode & S_ISVTX) != 0
+      return s.permissions.contains(.saveText)
     case .FILGZ:
-      return s.st_size > 0
+      return s.size > 0
     case .FILUID:
-      return s.st_uid == geteuid()
+      return s.userID == UserID.effective
     case .FILGID:
-      return s.st_gid == getegid()
+      return s.groupID == GroupID.effective
     default:
       return true
     }
@@ -500,42 +493,39 @@ let opsm2: [t_op] = [
     return false
   }
 
-  /// A number, or a complaint: what the text is must be a whole number, with only white space after it.
-  func number(_ text: String, _ parse: (UnsafePointer<CChar>, UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) -> Int) -> Int {
-    text.withCString { s in
-      var p: UnsafeMutablePointer<CChar>? = nil
-      errno = 0
-      let r = parse(s, &p)
-
-      if UnsafePointer(p) == s {
-        error("\(text): bad number")
-      }
-
-      if errno != 0 {
-        error(errno == EINVAL ? "\(text): bad number" : "\(text): out of range")
-      }
-
-      while var q = p, isspace(Int32(UInt8(bitPattern: q.pointee))) != 0 {
-        q += 1
-        p = q
-      }
-
-      if let p, p.pointee != 0 {
-        error("\(text): bad number")
-      }
-
-      return r
+  /// A number, or a complaint: what the text is must be a whole decimal number (as `strtol(3)` reads one: white
+  /// space and a sign may come first), with only white space after it.
+  func number(_ text: String) -> Int {
+    func isSpace(_ b: UInt8) -> Bool { b == 0x20 || (b >= 0x09 && b <= 0x0d) }
+    let bytes = Array(text.utf8)
+    var i = 0
+    while i < bytes.count && isSpace(bytes[i]) { i += 1 }
+    let start = i
+    if i < bytes.count && (bytes[i] == UInt8(ascii: "+") || bytes[i] == UInt8(ascii: "-")) { i += 1 }
+    let digitsStart = i
+    while i < bytes.count && bytes[i] >= 0x30 && bytes[i] <= 0x39 { i += 1 }
+    if i == digitsStart {
+      error("\(text): bad number")
     }
+    // (too big a number is reported before anything left over)
+    guard let value = Int(String(decoding: bytes[start..<i], as: UTF8.self)) else {
+      error("\(text): out of range")
+    }
+    while i < bytes.count && isSpace(bytes[i]) { i += 1 }
+    if i != bytes.count {
+      error("\(text): bad number")
+    }
+    return value
   }
 
   /// atoi with error detection
   func getn(_ s: String) -> Int32 {
-    Int32(truncatingIfNeeded: number(s) { strtol($0, $1, 10) })
+    Int32(truncatingIfNeeded: number(s))
   }
 
   /// atoi with error detection and 64 bit range
   func getq(_ s: String) -> Int {
-    number(s) { Int(strtoimax($0, $1, 10)) }
+    number(s)
   }
 
   func intcmp(_ s1 : String, _ s2 : String) -> Int {
@@ -554,19 +544,10 @@ let opsm2: [t_op] = [
   }
 
   func newerf(_ f1: String, _ f2: String) -> Bool {
-    var b1 = stat(), b2 = stat()
-    if stat(f1, &b1) != 0 || stat(f2, &b2) != 0 {
+    guard let b1 = try? FilePath(f1).stat(followTargetSymlink: true), let b2 = try? FilePath(f2).stat(followTargetSymlink: true) else {
       return false
     }
-
-    if b1.st_mtimespec.tv_sec > b2.st_mtimespec.tv_sec {
-      return true
-    }
-    if b1.st_mtimespec.tv_sec < b2.st_mtimespec.tv_sec {
-      return false
-    }
-
-    return b1.st_mtimespec.tv_nsec > b2.st_mtimespec.tv_nsec
+    return DateTime(b1.st_mtim) > DateTime(b2.st_mtim)
   }
 
   func olderf(_ f1: String, _ f2: String) -> Bool {
@@ -574,7 +555,9 @@ let opsm2: [t_op] = [
   }
 
   func equalf(_ f1: String, _ f2: String) -> Bool {
-    var b1 = stat(), b2 = stat()
-    return stat(f1, &b1) == 0 && stat(f2, &b2) == 0 && b1.st_dev == b2.st_dev && b1.st_ino == b2.st_ino
+    guard let b1 = try? FilePath(f1).stat(followTargetSymlink: true), let b2 = try? FilePath(f2).stat(followTargetSymlink: true) else {
+      return false
+    }
+    return b1.deviceID == b2.deviceID && b1.inode == b2.inode
   }
 }
