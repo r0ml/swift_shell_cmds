@@ -35,14 +35,43 @@
  */
 
 import CMigration
-
-import Darwin
+import Synchronization
 
 let DEF_BUF = 65536
 
-/// What the pseudo-terminal calls are not given by the Darwin module as constants.
-let TIOCGWINSZ_REQUEST: UInt = 0x4008_7468
-let TIOCSWINSZ_REQUEST: UInt = 0x8008_7467
+/// The size of what is read from the terminal and from the pseudo-terminal at a time (`BUFSIZ`).
+let LINE_BUF = 1024
+
+/// How the terminal was set up before a playback made it raw; `nil` when it hasn't been, or is back as it was.
+let playbackTerminal = Mutex<TerminalAttributes?>(nil)
+
+/// Sets the terminal back as it was before the playback made it raw.
+func termreset() {
+  let saved = playbackTerminal.withLock { value -> TerminalAttributes? in
+    defer { value = nil }
+    return value
+  }
+  if let saved {
+    try? FileDescriptor.standardOutput.setTerminalAttributes(saved, when: .afterOutput)
+  }
+}
+
+/// What `atoi(3)` makes of text: the number at the beginning of it (after white space and a sign), or zero.
+func atoi(_ text: String) -> Int {
+  var rest = Substring(text).utf8.drop { $0 == 32 || (9...13).contains($0) }
+  var negative = false
+  if let first = rest.first, first == UInt8(ascii: "+") || first == UInt8(ascii: "-") {
+    negative = first == UInt8(ascii: "-")
+    rest = rest.dropFirst()
+  }
+  var value = 0
+  for c in rest {
+    guard (48...57).contains(c) else { break }
+    value = value &* 10 &+ Int(c - 48)
+  }
+  // as the C function: the result is an int
+  return Int(Int32(truncatingIfNeeded: negative ? 0 &- value : value))
+}
 
 enum ScrDirection : UInt32 {
   case i = 105
@@ -116,7 +145,9 @@ struct BufferElement {
 
   /// The typescript.
   var fscript : FileDescriptor!
-  var master : Int32 = -1
+  var master : FileDescriptor!
+  /// How the terminal was set up when the session began, if standard input is one.
+  var savedTerminal : TerminalAttributes?
   var showexit = false
 
   let usage = """
@@ -148,10 +179,11 @@ struct BufferElement {
         opts.rawout = true
       case "t":
         // atoi: whatever number the beginning of the text is, or zero
-        opts.flushtime = Int(optarg.withCString { atoi($0) })
+        opts.flushtime = atoi(optarg)
         if opts.flushtime < 0 {
-          errno = 0
-          err(1, "invalid flush time \(opts.flushtime)")
+          // (what err(3) says with no error: "Undefined error: 0")
+          warnc(0, "invalid flush time \(opts.flushtime)")
+          exit(1)
         }
       case "T":
         opts.tflg = true
@@ -196,30 +228,36 @@ struct BufferElement {
       await playback(f)
     }
 
-    var win = winsize()
-    var slave: Int32 = -1
-    var slaveName = ""
-    if tcgetattr(STDIN_FILENO, &tt) == -1 || ioctl(STDIN_FILENO, TIOCGWINSZ_REQUEST, &win) == -1 {
-      if errno != ENOTTY && errno != ENODEV { /* For debugger. */
-        err(1, "tcgetattr/ioctl")
+    // the terminal this is run from, if it is one: the pseudo-terminal is made like it
+    var attributes: TerminalAttributes?
+    var size: TerminalSize?
+    do {
+      attributes = try FileDescriptor.standardInput.terminalAttributes()
+      size = FileDescriptor.standardInput.terminalSize
+    } catch {
+      if Errno(rawValue: error.code) != .inappropriateIOCTLForDevice && Errno(rawValue: error.code) != .operationNotSupportedByDevice { /* For debugger. */
+        fail(error.code, "tcgetattr/ioctl")
       }
-      guard let pty = openpty(nil, nil) else { err(1, "openpty") }
-      (master, slave, slaveName) = pty
-    } else {
-      guard let pty = openpty(tt, win) else { err(1, "openpty") }
-      (master, slave, slaveName) = pty
-      ttyflg = true
     }
-    let fcm = fcntl(master, F_GETFL)
-    if fcm == -1 {
-      err(1, "master F_GETFL")
+    if size == nil {
+      attributes = nil
     }
-    if fcntl(master, F_SETFL, fcm | O_NONBLOCK) == -1 {
-      err(1, "master F_SETFL")
+    let pty: PseudoTerminal
+    do {
+      pty = try PseudoTerminal(attributes: attributes, size: size)
+    } catch {
+      fail(error.code, "openpty")
+    }
+    master = pty.master
+    savedTerminal = attributes
+    do {
+      try master.makeNonBlocking()
+    } catch {
+      fail(error.rawValue, "master F_SETFL")
     }
     // the command is to have only the terminal
-    for fd in [master, slave, fscript.rawValue] {
-      _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+    for fd in [master!, pty.slave, fscript!] {
+      fd.setCloexec()
     }
 
     if o.rawout {
@@ -236,88 +274,56 @@ struct BufferElement {
         }
       }
     }
-    if ttyflg {
-      var rtt = tt
-      cfmakeraw(&rtt)
-      rtt.c_lflag &= ~tcflag_t(ECHO)
-      _ = tcsetattr(STDIN_FILENO, TCSAFLUSH, &rtt)
+    if var raw = savedTerminal {
+      raw.makeRaw()
+      raw.echo = false
+      try? FileDescriptor.standardInput.setTerminalAttributes(raw, when: .afterOutputDiscardingInput)
     }
 
-    let child = startChild(o.args, slave: slave, slaveName: slaveName)
-    close(slave)
+    let child = startChild(o.args, slave: pty.slave, slaveName: pty.slaveName)
+    try? pty.slave.close()
 
     mainLoop(o)
     finish(child)
   }
 
-  /// A pseudo-terminal pair: the master, the slave, and the name of the slave.
-  func openpty(_ termp: termios?, _ winp: winsize?) -> (Int32, Int32, String)? {
-    let m = posix_openpt(O_RDWR | O_NOCTTY)
-    if m < 0 { return nil }
-    guard grantpt(m) == 0, unlockpt(m) == 0, let n = ptsname(m) else {
-      close(m)
-      return nil
-    }
-    let name = String(cString: n)
-    let s = open(name, O_RDWR | O_NOCTTY)
-    if s < 0 {
-      close(m)
-      return nil
-    }
-    if var t = termp {
-      _ = tcsetattr(s, TCSAFLUSH, &t)
-    }
-    if var w = winp {
-      _ = ioctl(s, TIOCSWINSZ_REQUEST, &w)
-    }
-    return (m, s, name)
+  /// Ends the run because of an error with the given `errno`: "script: what: reason", exiting with status 1.
+  func fail(_ code: Int32, _ what: String) -> Never {
+    warnc(code, what)
+    exit(1)
   }
 
   /// Starts the command (or the shell) with the slave as its terminal: standard streams and controlling terminal.
   /// Returns its process id; zero if it could not be started, in which case what went wrong has been written to the
   /// terminal, and the command can be taken to have exited with status 1.
-  func startChild(_ av: [String], slave: Int32, slaveName: String) -> pid_t {
+  func startChild(_ av: [String], slave: FileDescriptor, slaveName: String) -> Int32 {
     var environment = Environment.getenv()
     environment["SCRIPT"] = options.fname
-    var envp: [UnsafeMutablePointer<CChar>?] = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+    let envp = environment.map { Array("\($0.key)=\($0.value)".utf8) }
 
-    let shell = environment["SHELL"] ?? _PATH_BSHELL
+    let shell = environment["SHELL"] ?? "/bin/sh"
     let argv = av.isEmpty ? [shell, "-i"] : av
-    var cargv: [UnsafeMutablePointer<CChar>?] = argv.map { strdup($0) } + [nil]
-    defer { for p in envp + cargv { free(p) } }
-
-    var attr: posix_spawnattr_t? = nil
-    posix_spawnattr_init(&attr)
-    defer { posix_spawnattr_destroy(&attr) }
-    // a new session, with no signals blocked and the default action for all of them
-    var noSignals = sigset_t()
-    sigemptyset(&noSignals)
-    var allSignals = sigset_t()
-    sigfillset(&allSignals)
-    posix_spawnattr_setsigmask(&attr, &noSignals)
-    posix_spawnattr_setsigdefault(&attr, &allSignals)
-    posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF))
-
-    var actions: posix_spawn_file_actions_t? = nil
-    posix_spawn_file_actions_init(&actions)
-    defer { posix_spawn_file_actions_destroy(&actions) }
     // opened by a session leader without a terminal, the slave becomes the controlling terminal
-    posix_spawn_file_actions_addopen(&actions, 0, slaveName, O_RDWR, 0)
-    posix_spawn_file_actions_adddup2(&actions, 0, 1)
-    posix_spawn_file_actions_adddup2(&actions, 0, 2)
+    let actions: [SpawnFileAction] = [
+      .open(FilePath(slaveName), as: .standardInput, access: .readWrite),
+      .duplicate(.standardInput, as: .standardOutput),
+      .duplicate(.standardInput, as: .standardError),
+    ]
 
-    var pid: pid_t = 0
-    let rc = av.isEmpty
-      ? posix_spawn(&pid, shell, &actions, &attr, cargv, envp)
-      : posix_spawnp(&pid, argv[0], &actions, &attr, cargv, envp)
-    if rc != 0 {
+    // a new session, with no signals blocked and the default action for all of them
+    do {
+      return try spawnProgram(av.isEmpty ? shell : argv[0], arguments: argv.map { Array($0.utf8) }, environment: envp,
+                              searchPath: !av.isEmpty, newSession: true, clearSignalMask: true,
+                              defaultSignals: true, fileActions: actions)
+    } catch {
       // what the failed exec would have said, from the command's side of the terminal and then exiting with 1
-      let report = ["sh", "-c", "printf '%s: %s: %s\\n' \"$0\" \"$1\" \"$2\" >&2; exit 1", programName, argv[0], String(cString: strerror(rc))]
-      var rargv: [UnsafeMutablePointer<CChar>?] = report.map { strdup($0) } + [nil]
-      defer { for p in rargv { free(p) } }
-      guard posix_spawn(&pid, "/bin/sh", &actions, &attr, rargv, envp) == 0 else { return 0 }
+      let report = ["sh", "-c", "printf '%s: %s: %s\\n' \"$0\" \"$1\" \"$2\" >&2; exit 1", programName, argv[0],
+                    POSIXErrno(error.code).description]
+      let pid = try? spawnProgram("/bin/sh", arguments: report.map { Array($0.utf8) }, environment: envp,
+                                  newSession: true, clearSignalMask: true, defaultSignals: true,
+                                  fileActions: actions)
+      return pid ?? 0
     }
-    return pid
   }
 
   func write(_ f: FileDescriptor, bytes: [UInt8]) {
@@ -343,98 +349,79 @@ struct BufferElement {
 
   /// Copies between the terminal and the pseudo-terminal until the command is done with the latter.
   func mainLoop(_ o: CommandOptions) {
-    var obuf_list = [BufferElement]()
-    var obuf = [UInt8](repeating: 0, count: Int(BUFSIZ))
-    var ibuf = [UInt8](repeating: 0, count: Int(BUFSIZ))
+    var pending = [BufferElement]()
     var start = DateTime().secs
     var tvec = start
     var readstdin = true
+    let stdin = FileDescriptor.standardInput
 
     while true {
-      var rfd = fd_set()
-      var wfd = fd_set()
-      FD_ZERO(&rfd)
-      FD_ZERO(&wfd)
-      FD_SET(master, &rfd)
-      if readstdin {
-        FD_SET(STDIN_FILENO, &rfd)
-      }
-      if !obuf_list.isEmpty {
-        FD_SET(master, &wfd)
-      }
-      var tv = timeval()
-      var timed = true
-      if !readstdin && ttyflg {
-        tv.tv_sec = 1
-        tv.tv_usec = 0
+      let watched = readstdin ? [master!, stdin] : [master!]
+      var timeout: Duration?
+      if !readstdin && savedTerminal != nil {
+        timeout = .seconds(1)
         readstdin = true
       } else if o.flushtime > 0 {
-        tv.tv_sec = o.flushtime - (tvec - start)
-        tv.tv_usec = 0
-      } else {
-        timed = false
+        timeout = .seconds(o.flushtime - (tvec - start))
       }
-      let n: Int32 = timed ? select(master + 1, &rfd, &wfd, nil, &tv) : select(master + 1, &rfd, &wfd, nil, nil)
-      if n < 0 && errno != EINTR {
+      let ready: (readable: [FileDescriptor], writable: [FileDescriptor])
+      do {
+        ready = try waitUntilReady(reading: watched, writing: pending.isEmpty ? [] : [master], timeout: timeout)
+      } catch {
         break
       }
-      if n > 0 && FD_ISSET(STDIN_FILENO, &rfd) {
-        let cc = read(STDIN_FILENO, &ibuf, ibuf.count)
-        if cc < 0 {
+      if ready.readable.contains(stdin) {
+        guard let data = try? stdin.readUpToCount(LINE_BUF) else {
           break
         }
-        if cc == 0 {
-          var stt = termios()
-          if tcgetattr(master, &stt) == 0 && (stt.c_lflag & tcflag_t(ICANON)) != 0 {
-            var eof = stt.c_cc.0
-            _ = Darwin.write(master, &eof, 1)
+        if data.isEmpty {
+          if let a = try? master.terminalAttributes(), a.canonicalInput {
+            _ = try? master.writeSome([a.endOfFileCharacter][...])
           }
           readstdin = false
-        }
-        if cc > 0 {
-          let data = Array(ibuf[0..<cc])
+        } else {
           if o.rawout {
             record(data, .i)
           }
-          obuf_list.append(BufferElement(rpos: 0, ibuf: data))
+          pending.append(BufferElement(rpos: 0, ibuf: data))
         }
       }
-      if n > 0 && FD_ISSET(master, &wfd) {
-        while !obuf_list.isEmpty {
-          let be = obuf_list[0]
+      if !ready.writable.isEmpty {
+        while !pending.isEmpty {
+          let be = pending[0]
           let len = be.ibuf.count - be.rpos
-          let cc = be.ibuf.withUnsafeBytes { Darwin.write(master, $0.baseAddress! + be.rpos, len) }
-          if cc == -1 {
-            if errno == EWOULDBLOCK || errno == EINTR {
+          let cc: Int
+          do {
+            cc = try master.writeSome(be.ibuf[be.rpos...])
+          } catch {
+            if error == .wouldBlock || error == .interrupted {
               break
             }
-            warn("write master")
+            warnc(error.rawValue, "write master")
             done(1)
           }
           if cc == 0 {
             break   /* retry later ? */
           }
-          var stt = termios()
-          if o.kflg && tcgetattr(master, &stt) >= 0 && (stt.c_lflag & tcflag_t(ECHO)) == 0 {
+          if o.kflg, let a = try? master.terminalAttributes(), !a.echo {
             write(fscript, bytes: Array(be.ibuf[be.rpos..<(be.rpos + cc)]))
           }
           if cc == len {
-            obuf_list.removeFirst()
+            pending.removeFirst()
           } else {
-            obuf_list[0].rpos += cc
+            pending[0].rpos += cc
           }
         }
       }
-      if n > 0 && FD_ISSET(master, &rfd) {
-        let cc = read(master, &obuf, obuf.count)
-        if cc <= 0 {
+      if ready.readable.contains(master) {
+        guard let data = try? master.readUpToCount(LINE_BUF), !data.isEmpty else {
           break
         }
-        _ = Darwin.write(STDOUT_FILENO, obuf, cc)
+        _ = try? FileDescriptor.standardOutput.writeAll(data)
         if o.rawout {
-          record(Array(obuf[0..<cc]), .o)
+          record(data, .o)
         } else {
-          write(fscript, bytes: Array(obuf[0..<cc]))
+          write(fscript, bytes: data)
         }
       }
       // (the typescript is written as it is made, so there is nothing to flush)
@@ -445,28 +432,20 @@ struct BufferElement {
     }
   }
 
-  func finish(_ child: pid_t) {
+  func finish(_ child: Int32) {
     if child == 0 {
       done(1)
     }
-    var status: Int32 = 0
-    if waitpid(child, &status, 0) == child {
-      let e: Int32
-      if (status & 0x7f) == 0 {
-        e = (status >> 8) & 0xff
-      } else if (status & 0x7f) != 0x7f {
-        e = status & 0x7f
-      } else { /* can't happen */
-        e = 1
-      }
-      done(e)
+    if let status = try? waitForChild(child) {
+      /* (a status that is neither can't happen) */
+      done(WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? WTERMSIG(status) : 1)
     }
     done(0)
   }
 
   func done(_ eno : Int32) -> Never {
-    if ttyflg {
-      _ = tcsetattr(STDIN_FILENO, TCSAFLUSH, &tt)
+    if let saved = savedTerminal {
+      try? FileDescriptor.standardInput.setTerminalAttributes(saved, when: .afterOutputDiscardingInput)
     }
     if options.rawout {
       record([], .e)
@@ -481,8 +460,8 @@ struct BufferElement {
       print("\nScript done, output file is \(options.fname)")
     }
     try? fscript.close()
-    close(master)
-    exit(eno)
+    try? master.close()
+    exit(Int(eno))
   }
 
   /// Writes a record, with its header, to the typescript.
@@ -543,19 +522,23 @@ struct BufferElement {
     }
   }
 
+  /// Makes the terminal raw, with signals still sent, for the playback; it is set back at the end.
   func termset() {
-    var traw = termios()
-    if tcgetattr(STDOUT_FILENO, &tt) == -1 {
-      if errno != ENOTTY && errno != ENODEV { /* For debugger. */
-        err(1, "tcgetattr")
+    let out = FileDescriptor.standardOutput
+    let attributes: TerminalAttributes
+    do {
+      attributes = try out.terminalAttributes()
+    } catch {
+      if Errno(rawValue: error.code) != .inappropriateIOCTLForDevice && Errno(rawValue: error.code) != .operationNotSupportedByDevice { /* For debugger. */
+        fail(error.code, "tcgetattr")
       }
       return
     }
-    ttyflg = true
-    traw = tt
-    cfmakeraw(&traw)
-    traw.c_lflag |= tcflag_t(ISIG)
-    _ = tcsetattr(STDOUT_FILENO, TCSANOW, &traw)
+    playbackTerminal.withLock { $0 = attributes }
+    var raw = attributes
+    raw.makeRaw()
+    raw.signals = true
+    try? out.setTerminalAttributes(raw, when: .now)
   }
 
   func playback(_ fp : FileDescriptor) async -> Never {
@@ -610,7 +593,7 @@ struct BufferElement {
         tsi = tso
         consume(fp, stampx.scr_len, reg)
         termset()
-        atexit(termreset)
+        onExit { termreset() }
       case .e:
         termreset()
         if !options.qflg {
@@ -660,29 +643,5 @@ struct BufferElement {
     }
     try? fp.close()
     exit(0)
-  }
-}
-
-func FD_SET(_ a : Int32, _ b : inout fd_set ) {
-  __darwin_fd_set(a, &b)
-}
-
-func FD_ISSET(_ a : Int32, _ b : inout fd_set ) -> Bool {
-  return __darwin_fd_isset(a, &b) != 0
-}
-
-func FD_ZERO(_ b : inout fd_set) {
-  bzero(&b, MemoryLayout.size(ofValue:b))
-}
-
-// =====================================
-
-nonisolated(unsafe) var tt = termios()
-nonisolated(unsafe) var ttyflg = false
-
-func termreset() {
-  if (ttyflg) {
-    tcsetattr(STDOUT_FILENO, TCSADRAIN, &tt);
-    ttyflg = false
   }
 }
