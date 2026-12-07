@@ -61,8 +61,6 @@ import CMigration
   var ret : Int32 = 0
   
   func parseOptions() throws(CmdErr) -> CommandOptions {
-    //    let argc = CommandLine.argc
-    //    let argv = CommandLine.unsafeArgv
     
     var opts = CommandOptions()
     

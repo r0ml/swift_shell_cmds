@@ -40,8 +40,6 @@
 
 import CMigration
 
-import Darwin
-
 /// What is to be shown.
 struct Flags : OptionSet {
   let rawValue : UInt16
@@ -110,11 +108,23 @@ let env_opts : [String:String] = [
     return opts
   }
 
+  /// What is to be written to standard output.
+  var output = ""
+
+  /// Writes what has been collected; ends the run if that can't be done.
+  func flushOutput() {
+    do {
+      try FileDescriptor.standardOutput.writeAll(Array(output.utf8))
+      output = ""
+    } catch {
+      warnc((error as? Errno)?.rawValue ?? Errno.ioError.rawValue, "stdout")
+      exit(1)
+    }
+  }
+
   func runCommand() throws(CmdErr) {
     print_uname(options.flags)
-    if ferror(stdout) != 0 || fflush(stdout) != 0 {
-      err(1, "stdout")
-    }
+    flushOutput()
   }
 
   func print_uname(_ flags : Flags) {
@@ -123,25 +133,25 @@ let env_opts : [String:String] = [
     func show(_ flag : Flags, _ option: String, _ native: () -> String) {
       if flags.contains(flag) {
         if space {
-          print(" ", terminator: "")
+          output += " "
         } else {
           space = true
         }
-        print(scan_env(option) ?? native(), terminator: "")
+        output += scan_env(option) ?? native()
       }
     }
 
-    show(.SFLAG, "s") { native_q(CTL_KERN, KERN_OSTYPE) }
-    show(.NFLAG, "n") { native_q(CTL_KERN, KERN_HOSTNAME) }
-    show(.RFLAG, "r") { native_q(CTL_KERN, KERN_OSRELEASE) }
+    show(.SFLAG, "s") { native_q("kern.ostype") }
+    show(.NFLAG, "n") { native_q("kern.hostname") }
+    show(.RFLAG, "r") { native_q("kern.osrelease") }
     show(.VFLAG, "v") {
       // tabs and newlines in the version are shown as spaces
-      String(decoding: Array(native_q(CTL_KERN, KERN_VERSION).utf8).map { $0 == 0x0a || $0 == 0x09 ? 0x20 : $0 }, as: UTF8.self)
+      String(decoding: Array(native_q("kern.version").utf8).map { $0 == 0x0a || $0 == 0x09 ? 0x20 : $0 }, as: UTF8.self)
     }
-    show(.MFLAG, "m") { native_q(CTL_HW, HW_MACHINE) }
+    show(.MFLAG, "m") { native_q("hw.machine") }
     show(.PFLAG, "p") { arch }
 
-    print("")
+    output += "\n"
   }
 
   var arch : String {
@@ -156,14 +166,15 @@ let env_opts : [String:String] = [
 #endif
   }
 
-  func native_q(_ mib0 : Int32, _ mib1 : Int32) -> String {
-    var mib : [Int32] = [ mib0, mib1]
-    var buf = [CChar](repeating: 0, count: 1024)
-    var len : Int = 1024
-    if sysctl(&mib, 2, &buf, &len, nil, 0) == -1 {
-      err(1, "sysctl")
+  /// What the system says about itself under this name.  (What was to be written before a failure is written.)
+  func native_q(_ name : String) -> String {
+    do {
+      return try Sysctl.getString(name)
+    } catch {
+      flushOutput()
+      warnc(error.code, "sysctl")
+      exit(1)
     }
-    return String(cString: buf)
   }
 
   /// Scan the environment for an override: the variable of this system, if there is one for the option, else

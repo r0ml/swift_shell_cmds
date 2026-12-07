@@ -65,8 +65,6 @@ import CMigration
   var options : CommandOptions!
 
   func parseOptions() throws(CmdErr) -> CommandOptions {
-    //    let argc = CommandLine.argc
-    //    let argv = CommandLine.unsafeArgv
     var opts = CommandOptions()
     
     var myname = CommandLine.arguments[0]

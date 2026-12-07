@@ -93,8 +93,6 @@ let HAVE_REPS = 8
     
 
   func parseOptions() throws(CmdErr) -> CommandOptions {
-    //    let argc = CommandLine.argc
-    //    let argv = CommandLine.unsafeArgv
     
     //    while case let option = getopt(Int32(argc), &argv, "b:cnp:rs:w:"), option != -1 {
     var opts = CommandOptions()

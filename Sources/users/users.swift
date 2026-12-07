@@ -33,8 +33,6 @@
 
 import CMigration
 
-import Darwin
-
 @main final class users : ShellCommand {
   struct CommandOptions {}
 
@@ -52,17 +50,8 @@ import Darwin
 
   func runCommand() throws(CmdErr) {
     // the names of the users logged in, each once, in the order of their bytes
-    var names = Set<[UInt8]>()
-
-    setutxent()
-    while let ut = getutxent() {
-      if ut.pointee.ut_type == USER_PROCESS {
-        withUnsafeBytes(of: ut.pointee.ut_user) { u in
-          names.insert(Array(u.prefix { $0 != 0 }))
-        }
-      }
-    }
-    endutxent()
+    let records = (try? LoginRecords.all()) ?? []
+    let names = Set(records.filter { $0.kind == .userProcess }.map(\.user))
 
     // with nobody there, nothing at all is shown (not even the line end)
     if !names.isEmpty {
@@ -74,7 +63,7 @@ import Darwin
         line += name
       }
       line.append(UInt8(ascii: "\n"))
-      line.withUnsafeBufferPointer { _ = fwrite($0.baseAddress, 1, $0.count, stdout) }
+      _ = try? FileDescriptor.standardOutput.writeAll(line)
     }
   }
 }
