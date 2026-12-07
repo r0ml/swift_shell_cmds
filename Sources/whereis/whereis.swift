@@ -37,7 +37,6 @@
  */
 
 import CMigration
-import Darwin
 
 let NO_BIN_FOUND : Int32 = 1
 let NO_MAN_FOUND : Int32 = 2
@@ -57,41 +56,22 @@ let EX_DATAERR_STATUS = 65
 let EX_OSERR_STATUS = 71
 let EX_UNAVAILABLE_STATUS = 69
 
-/// A command run by the shell, with its standard output to be read.
-struct ShellPipe {
-  var stream: UnsafeMutablePointer<FILE>
-  var pid: pid_t
-
-  /// What popen(3) with "r" does: the command goes to /bin/sh -c, and what it writes is read from the stream.
-  init?(_ command: String) {
-    var fds: [Int32] = [0, 0]
-    if pipe(&fds) != 0 { return nil }
-    var actions: posix_spawn_file_actions_t? = nil
-    posix_spawn_file_actions_init(&actions)
-    defer { posix_spawn_file_actions_destroy(&actions) }
-    posix_spawn_file_actions_adddup2(&actions, fds[1], 1)
-    posix_spawn_file_actions_addclose(&actions, fds[0])
-    posix_spawn_file_actions_addclose(&actions, fds[1])
-    var argv: [UnsafeMutablePointer<CChar>?] = ["sh", "-c", command].map { strdup($0) } + [nil]
-    defer { for a in argv { free(a) } }
-    var child: pid_t = 0
-    let rc = posix_spawn(&child, "/bin/sh", &actions, nil, argv, environ)
-    Darwin.close(fds[1])
-    guard rc == 0, let stream = fdopen(fds[0], "r") else {
-      Darwin.close(fds[0])
-      return nil
-    }
-    self.stream = stream
-    self.pid = child
+/// What a command run by the shell (`/bin/sh -c`) wrote to its standard output, a line at a time (as `fgets` would
+/// read them), and how it ended; nil if it could not be run.  What it reads is this command's own input, and what
+/// it writes as errors is passed on to this command's error output.
+func shellOutput(_ command: String) async -> (lines: [[UInt8]], code: Int32)? {
+  guard let result = try? await DarwinProcess().run("/bin/sh", withStdin: FileDescriptor.standardInput,
+                                                    args: "-c", command) else {
+    return nil
   }
-
-  /// What pclose(3) does: closes the stream and waits for the command; its wait status.
-  func close() -> Int32 {
-    fclose(stream)
-    var status: Int32 = 0
-    while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
-    return status
+  if !result.error.isEmpty {
+    _ = try? FileDescriptor.standardError.writeAll(Array(result.error.utf8))
   }
+  var lines = result.data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false).map { Array($0) }
+  if lines.last?.isEmpty == true {
+    lines.removeLast()
+  }
+  return (lines, result.code)
 }
 
 @main final class Whereis : ShellCommand {
@@ -182,7 +162,7 @@ struct ShellPipe {
   }
 
   /// Provide defaults for all options and directory lists.
-  func defaults(_ opts : inout CommandOptions) {
+  func defaults(_ opts : inout CommandOptions) async {
     /* default to -bm if none has been specified */
     if !opts.opt_b && !opts.opt_m {
       opts.opt_b = true
@@ -192,17 +172,15 @@ struct ShellPipe {
     /* -b defaults to default path + /usr/libexec + user's path */
     if opts.bindirs == nil {
       /* Retrieve the standard path. */
-      let len = confstr(_CS_PATH, nil, 0)
-      if len == 0 {
-        err(1, "user_cs_path: sysctl: zero length\n")
-      }
-      var buf = [CChar](repeating: 0, count: len)
-      if confstr(_CS_PATH, &buf, len) == 0 {
+      let standard: String
+      do {
+        standard = try standardPath()
+      } catch {
         err(1, "sysctl: user_cs_path")
       }
 
       var dirs = [String]()
-      decolonify(String(cString: buf), &dirs)
+      decolonify(standard, &dirs)
       dirs.append(PATH_LIBEXEC)
       if let path = Environment["PATH"] {
         decolonify(path, &dirs)
@@ -212,28 +190,30 @@ struct ShellPipe {
 
     /* -m defaults to $(manpath) */
     if opts.mandirs == nil {
-      guard let p = ShellPipe(MANPATHCMD) else {
+      guard let manpath = await shellOutput(MANPATHCMD) else {
         err(EX_OSERR_STATUS, "cannot execute manpath command")
       }
-      var buf = [CChar](repeating: 0, count: Int(BUFSIZ))
-      if fgets(&buf, BUFSIZ - 1, p.stream) == nil || p.close() != 0 {
+      guard let first = manpath.lines.first, manpath.code == 0 else {
         err(EX_OSERR_STATUS, "error processing manpath results")
       }
-      var text = String(cString: buf)
-      if let newline = text.firstIndex(of: "\n") {
-        text = String(text[..<newline])
-      }
+      let text = String(decoding: first.prefix { $0 != 0 }, as: UTF8.self)
       var dirs = [String]()
       decolonify(text, &dirs)
       opts.mandirs = dirs
     }
   }
 
-  func runCommand() throws(CmdErr) {
-    var opts = options!
-    setlocale(LC_ALL, "")
+  /// What is waiting to be written to standard output.
+  var pending = [UInt8]()
 
-    defaults(&opts)
+  func put(_ text: String) {
+    pending += Array(text.utf8)
+  }
+
+  func runCommand() async throws(CmdErr) {
+    var opts = options!
+
+    await defaults(&opts)
 
     if opts.mandirs == nil {
       opts.opt_m = false
@@ -245,14 +225,13 @@ struct ShellPipe {
       errx(EX_DATAERR_STATUS, "no directories to search")
     }
 
-    var re = regex_t()
+    var re: POSIXRegex? = nil
     if opts.opt_m {
-      setenv("MANPATH", colonify(opts.mandirs!), 1)
-      let i = regcomp(&re, MANWHEREISMATCH, REG_EXTENDED)
-      if i != 0 {
-        var buf = [CChar](repeating: 0, count: Int(BUFSIZ))
-        regerror(i, &re, &buf, Int(BUFSIZ) - 1)
-        errx(EX_UNAVAILABLE_STATUS, "regcomp(\(MANWHEREISMATCH)) failed: \(String(cString: buf))")
+      Environment["MANPATH"] = colonify(opts.mandirs!)
+      do {
+        re = try POSIXRegex(Array(MANWHEREISMATCH.utf8), extended: true)
+      } catch {
+        errx(EX_UNAVAILABLE_STATUS, "regcomp(\(MANWHEREISMATCH)) failed: \(error.message)")
       }
     }
 
@@ -283,9 +262,8 @@ struct ShellPipe {
         unusual |= NO_BIN_FOUND
         for dir in opts.bindirs! {
           let candidate = "\(dir)/\(nameText)"
-          var sb = stat()
-          if stat(candidate, &sb) == 0 && (sb.st_mode & S_IFMT) == S_IFREG
-              && (sb.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0 {
+          if let sb = try? FilePath(candidate).stat(followTargetSymlink: true), sb.type == .regular,
+             !sb.permissions.isDisjoint(with: [.ownerExecute, .groupExecute, .otherExecute]) {
             unusual &= ~NO_BIN_FOUND
             bin = bin.map { $0 + " " + candidate } ?? candidate
             if !opts.opt_a {
@@ -299,24 +277,15 @@ struct ShellPipe {
         // Ask the man command to perform the search for us.
         unusual |= NO_MAN_FOUND
         let command = opts.opt_a ? "man -a -w \(nameText) 2>/dev/null" : "man -S1:8:6 -w \(nameText) 2>/dev/null"
-        if let p = ShellPipe(command) {
-          var buf = [CChar](repeating: 0, count: Int(BUFSIZ))
-          while fgets(&buf, BUFSIZ - 1, p.stream) != nil {
+        if let output = await shellOutput(command) {
+          for raw in output.lines {
             unusual &= ~NO_MAN_FOUND
 
-            var line = Array(buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) })
-            if let newline = line.firstIndex(of: 10) {
-              line = Array(line[..<newline])
-            }
+            let line = Array(raw.prefix { $0 != 0 })
             var found = String(decoding: line, as: UTF8.self)
-            var matches = [regmatch_t](repeating: regmatch_t(), count: 2)
-            let lineC = line + [0]
-            let matched = lineC.withUnsafeBufferPointer { b in
-              b.baseAddress!.withMemoryRebound(to: CChar.self, capacity: b.count) { regexec(&re, $0, 2, &matches, 0) }
-            }
-            if matched == 0 && matches[1].rm_eo - matches[1].rm_so > 0 {
+            if let groups = re?.firstMatch(in: line), groups.count > 1, let source = groups[1], !source.isEmpty {
               // man -w found formatted page, need to pick up source page name.
-              found = String(decoding: line[Int(matches[1].rm_so)..<Int(matches[1].rm_eo)], as: UTF8.self)
+              found = String(decoding: line[source], as: UTF8.self)
             }
             // (otherwise man -w found plain source page, use it.)
 
@@ -326,7 +295,6 @@ struct ShellPipe {
               break
             }
           }
-          _ = p.close()
         }
       }
 
@@ -336,25 +304,24 @@ struct ShellPipe {
 
       var printed = 0
       if !opts.opt_q {
-        fputs("\(nameText):", stdout)
+        put("\(nameText):")
         printed += 1
       }
       for part in [bin, man] {
         if let part {
           if printed > 0 {
-            putchar(Int32(UInt8(ascii: " ")))
+            put(" ")
           }
           printed += 1
-          fputs(part, stdout)
+          put(part)
         }
       }
       if printed > 0 {
-        putchar(Int32(UInt8(ascii: "\n")))
+        put("\n")
       }
     }
 
-    if opts.opt_m {
-      regfree(&re)
-    }
+    // (a write that fails is of no concern)
+    _ = try? FileDescriptor.standardOutput.writeAll(pending)
   }
 }

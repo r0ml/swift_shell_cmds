@@ -35,7 +35,27 @@
 
 import CMigration
 
-import Darwin
+/// The bytes of a file, one at a time.
+struct ByteReader {
+  let fd: FileDescriptor
+  var buffer: [UInt8] = []
+  var position = 0
+
+  init(_ fd: FileDescriptor) {
+    self.fd = fd
+  }
+
+  /// The next byte; nil at the end of the file (or if it can't be read any further).
+  mutating func next() -> UInt8? {
+    if position == buffer.count {
+      buffer = (try? fd.readUpToCount(65536)) ?? []
+      position = 0
+      if buffer.isEmpty { return nil }
+    }
+    defer { position += 1 }
+    return buffer[position]
+  }
+}
 
 @main final class What : ShellCommand {
   struct CommandOptions {
@@ -67,73 +87,91 @@ import Darwin
     return opts
   }
 
+  /// What is waiting to be written to standard output.
+  var pending = [UInt8]()
+
+  func put(_ bytes: [UInt8]) {
+    pending += bytes
+    if pending.count >= 65536 {
+      flush()
+    }
+  }
+
+  func flush() {
+    // (a write that fails is of no concern)
+    _ = try? FileDescriptor.standardOutput.writeAll(pending)
+    pending.removeAll(keepingCapacity: true)
+  }
+
   func runCommand() throws(CmdErr) {
     var found = false
 
     if options.args.isEmpty {
-      if search(options.sflag, options.qflag, stdin) {
+      var reader = ByteReader(FileDescriptor.standardInput)
+      if search(options.sflag, options.qflag, &reader) {
         found = true
       }
     } else {
       for file in options.args {
-        guard let input = fopen(file, "r") else {
+        let input: FileDescriptor
+        do {
+          input = try FileDescriptor.open(FilePath(file), .readOnly)
+        } catch {
           if !options.qflag {
-            warnc(errno, file)
+            warnc((error as? Errno)?.rawValue ?? Errno.ioError.rawValue, file)
           }
           continue
         }
         if !options.qflag {
-          printText("\(file):\n")
+          put(Array("\(file):\n".utf8))
         }
-        if search(options.sflag, options.qflag, input) {
+        var reader = ByteReader(input)
+        if search(options.sflag, options.qflag, &reader) {
           found = true
         }
-        fclose(input)
+        try? input.close()
       }
     }
+    flush()
     if !found {
       throw CmdErr(1)
     }
   }
 
-  func printText(_ text: String) {
-    fputs(text, stdout)
-  }
-
   /// Looks in the file for what identifies it: the text that follows "@(#)", up to a quote, a greater-than sign, a
   /// backslash, a newline or the end of the string, which is shown, a line to each.  With `one`, only the first is.
-  func search(_ one: Bool, _ quiet: Bool, _ input: UnsafeMutablePointer<FILE>) -> Bool {
+  func search(_ one: Bool, _ quiet: Bool, _ input: inout ByteReader) -> Bool {
     var found = false
 
-    var c = fgetc(input)
-    while c != EOF {
+    var c = input.next()
+    while let byte = c {
       // what is not part of a marker is looked at again as the possible start of one
-      if c != Int32(UInt8(ascii: "@")) {
-        c = fgetc(input)
+      if byte != UInt8(ascii: "@") {
+        c = input.next()
         continue
       }
-      c = fgetc(input)
-      if c != Int32(UInt8(ascii: "(")) { continue }
-      c = fgetc(input)
-      if c != Int32(UInt8(ascii: "#")) { continue }
-      c = fgetc(input)
-      if c != Int32(UInt8(ascii: ")")) { continue }
+      c = input.next()
+      if c != UInt8(ascii: "(") { continue }
+      c = input.next()
+      if c != UInt8(ascii: "#") { continue }
+      c = input.next()
+      if c != UInt8(ascii: ")") { continue }
 
       if !quiet {
-        putchar(Int32(UInt8(ascii: "\t")))
+        put([UInt8(ascii: "\t")])
       }
-      c = fgetc(input)
-      while c != EOF && c != 0 && c != Int32(UInt8(ascii: "\"")) && c != Int32(UInt8(ascii: ">"))
-              && c != Int32(UInt8(ascii: "\\")) && c != Int32(UInt8(ascii: "\n")) {
-        putchar(c)
-        c = fgetc(input)
+      c = input.next()
+      while let text = c, text != 0, text != UInt8(ascii: "\""), text != UInt8(ascii: ">"),
+            text != UInt8(ascii: "\\"), text != UInt8(ascii: "\n") {
+        put([text])
+        c = input.next()
       }
-      putchar(Int32(UInt8(ascii: "\n")))
+      put([UInt8(ascii: "\n")])
       found = true
       if one {
         break
       }
-      c = fgetc(input)
+      c = input.next()
     }
     return found
   }
