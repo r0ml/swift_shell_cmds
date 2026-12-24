@@ -74,4 +74,11 @@ import ShellTesting
     let long = String(repeating: "a", count: 2000) + "/x"
     try await run(status: 1, error: /./, args: long)
   }
+  
+  /// Making sure that strings with grapheme clusters containing an ascii byte '/' break on the byte as a directory separator
+  @Test(arguments: [ ( String(decoding: [0x61, 0x2f, 0xcc, 0x81], as: UTF8.self), "a") ])
+  func graphemeTest(_ inp : String, _ outp : String) async throws {
+    try await run(output: outp+"\n", args: inp )
+  }
+
 }

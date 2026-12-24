@@ -108,7 +108,7 @@ import Darwin
     defer { posix_spawnattr_destroy(&attr) }
     // nothing else is passed on to the child (the other tests' pipes, for one)
     posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT))
-    var argv: [UnsafeMutablePointer<CChar>?] = ([path] + args).map { strdup($0) } + [nil]
+    let argv: [UnsafeMutablePointer<CChar>?] = ([path] + args).map { strdup($0) } + [nil]
     defer { for p in argv { free(p) } }
     var pid: pid_t = 0
     let rc = posix_spawn(&pid, path, &actions, &attr, argv, environ)

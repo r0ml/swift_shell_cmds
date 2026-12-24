@@ -53,22 +53,25 @@ import Darwin
 */
 
     let t1 = try DateTime(fromISO8601: "2023-12-31T06:00:00Z")
-    try ll.setTimes(modified: t1, accessed: t1)
+    let k = FileTime.time(t1)
+    try ll.setTimes(modified: k, accessed: k)
 
     // touch -d 2017-12-31T11:00:00Z test/file2
     let d3 = try DateTime(fromISO8601: "2023-12-31T09:00:00Z")
+    let k2 = FileTime.time(d3)
     let file2 = try tmpfile("find_newer_link/file2", "")
     defer { rm(file2) }
-    try file2.setTimes(modified: d3)
+    try file2.setTimes(modified: k2)
 
 //    FileManager.default.createFile(atPath: myDir.appending(component: "file2").path(percentEncoded: false), contents: nil, attributes: [.modificationDate: date])
 
 
     // touch -d 2017-12-31T12:00:00Z test/file1
     let d4 = try DateTime(fromISO8601: "2023-12-31T12:00:00Z")
+    let d5 = FileTime.time(d4)
     let file1 = try tmpfile("find_newer_link/file1", "")
     defer { rm(file1) }
-    try file1.setTimes(modified: d4)
+    try file1.setTimes(modified: d5)
 
 
 //    let j = try captureStdoutLaunch(Self.self, "find", [myDir.relativePath, "-newer", myDir.appending(component: "link").relativePath])
@@ -441,7 +444,8 @@ import Darwin
       try h.writeAllBytes(bytes)
       try h.close()
       chmod(f.string, mode)
-      let t = try DateTime(fromISO8601: time)
+      let t3 = try DateTime(fromISO8601: time)
+      let t = FileTime.time(t3)
       try f.setTimes(modified: t, accessed: t)
     }
     

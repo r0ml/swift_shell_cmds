@@ -99,7 +99,7 @@ func scriptRecords(_ bytes: [UInt8]) -> [ScriptRecord] {
     var size = winsize(ws_row: 30, ws_col: 100, ws_xpixel: 0, ws_ypixel: 0)
     // kept open for the whole run: the size is forgotten when the last user of the slave goes
     let slave = open(slaveName, O_RDWR | O_NOCTTY)
-    ioctl(slave, UInt(0x8008_7467), &size)
+    let _ = ioctl(slave, UInt(0x8008_7467), &size)
     defer { close(slave) }
 
     var actions: posix_spawn_file_actions_t? = nil
@@ -117,8 +117,8 @@ func scriptRecords(_ bytes: [UInt8]) -> [ScriptRecord] {
 
     var environment = Environment.getenv()
     environment["SHELL"] = "/bin/sh"
-    var envp: [UnsafeMutablePointer<CChar>?] = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
-    var argv: [UnsafeMutablePointer<CChar>?] = ([path] + args).map { strdup($0) } + [nil]
+    let envp: [UnsafeMutablePointer<CChar>?] = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+    let argv: [UnsafeMutablePointer<CChar>?] = ([path] + args).map { strdup($0) } + [nil]
     defer { for p in envp + argv { free(p) } }
 
     var pid: pid_t = 0

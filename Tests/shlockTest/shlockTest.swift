@@ -62,7 +62,7 @@ final class ShlockDirectory {
 /// The number of a process that has gone.
 func deadPid() -> pid_t {
   var pid: pid_t = 0
-  var argv: [UnsafeMutablePointer<CChar>?] = [strdup("true"), nil]
+  let argv: [UnsafeMutablePointer<CChar>?] = [strdup("true"), nil]
   defer { free(argv[0]) }
   posix_spawn(&pid, "/usr/bin/true", nil, nil, argv, environ)
   var status: Int32 = 0

@@ -12,8 +12,8 @@ final class PwdTree {
   init() {
     var template = Array("/tmp/pwdtestXXXXXX".utf8CString)
     let made = template.withUnsafeMutableBufferPointer { String(cString: mkdtemp($0.baseAddress!)) }
-    var resolved = [CChar](repeating: 0, count: Int(PATH_MAX))
-    root = realpath(made, &resolved) != nil ? String(cString: resolved) : made
+    var resolved = [UInt8](repeating: 0, count: Int(PATH_MAX))
+    root = realpath(made, &resolved) != nil ? String(decoding: resolved, as: UTF8.self) : made
 
     directory("real")
     directory("real/sub")

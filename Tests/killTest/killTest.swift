@@ -32,7 +32,7 @@ import Darwin
   /// Starts a sleeping child process that has the default disposition for every signal.
   static func spawnSleeper() -> pid_t {
     var pid: pid_t = 0
-    var argv: [UnsafeMutablePointer<CChar>?] = [strdup("sleep"), strdup("30"), nil]
+    let argv: [UnsafeMutablePointer<CChar>?] = [strdup("sleep"), strdup("30"), nil]
     defer { for a in argv { free(a) } }
     // The test runner may ignore or block signals, and the child would inherit that: reset all of them.
     var attr: posix_spawnattr_t? = nil

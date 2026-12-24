@@ -40,8 +40,8 @@ import Darwin
       p[bytes.count] = 0
       return p
     }
-    var argv: [UnsafeMutablePointer<CChar>?] = (["printenv"] + args).map { strdup($0) } + [nil]
-    var envp: [UnsafeMutablePointer<CChar>?] = environment.map { cString($0) } + [nil]
+    let argv: [UnsafeMutablePointer<CChar>?] = (["printenv"] + args).map { strdup($0) } + [nil]
+    let envp: [UnsafeMutablePointer<CChar>?] = environment.map { cString($0) } + [nil]
     defer { for p in argv + envp { p?.deallocate() } }
 
     var pid: pid_t = 0

@@ -62,7 +62,7 @@ import Darwin
     }
      */
     
-    Task.detached {
+    let _ = Task.detached {
       try await Task.sleep(for: .seconds(1) )
   //    print("gonna interrupt")
       if 0 != kill(pid, SIGINT) {

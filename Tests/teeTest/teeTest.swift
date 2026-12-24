@@ -223,7 +223,7 @@ final class TeeDirectory {
     posix_spawnattr_setsigdefault(&attr, &defaults)
     posix_spawnattr_setsigmask(&attr, &noSignals)
     posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
-    var argv: [UnsafeMutablePointer<CChar>?] = ([path] + args).map { strdup($0) } + [nil]
+    let argv: [UnsafeMutablePointer<CChar>?] = ([path] + args).map { strdup($0) } + [nil]
     defer { for p in argv { free(p) } }
     var pid: pid_t = 0
     let rc = posix_spawn(&pid, path, &actions, &attr, argv, environ)

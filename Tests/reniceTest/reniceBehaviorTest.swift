@@ -20,7 +20,7 @@ final class Sleeper {
     for fd in 0...2 {
       posix_spawn_file_actions_addopen(&actions, Int32(fd), "/dev/null", fd == 0 ? O_RDONLY : O_WRONLY, 0)
     }
-    var argv: [UnsafeMutablePointer<CChar>?] = [strdup("sleep"), strdup("120"), nil]
+    let argv: [UnsafeMutablePointer<CChar>?] = [strdup("sleep"), strdup("120"), nil]
     defer { for a in argv { free(a) } }
     var p: pid_t = 0
     let rc = posix_spawn(&p, "/bin/sleep", &actions, &attr, argv, environ)

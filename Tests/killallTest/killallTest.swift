@@ -80,7 +80,7 @@ import Darwin
     let process = DarwinProcess()
 
     let pid = try await process.launch("/bin/sh", args: "-c", cmd)
-    Task.detached {
+    let _ = Task.detached {
       try await Task.sleep(for: .seconds(2))
   //    print("gonna interrupt")
       Darwin.kill(pid, SIGINT)

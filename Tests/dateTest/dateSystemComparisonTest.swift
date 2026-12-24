@@ -745,9 +745,9 @@ extension dateTest {
     var now = time(nil)
     var parts = tm()
     gmtime_r(&now, &parts)
-    var buf = [CChar](repeating: 0, count: 128)
+    var buf = [UInt8](repeating: 0, count: 128)
     strftime(&buf, buf.count, format, &parts)
-    return String(cString: buf)
+    return String(decoding: buf, as: UTF8.self)
   }
 
   /// A format that doesn't give a whole date takes the rest from the current date, so what is expected depends on

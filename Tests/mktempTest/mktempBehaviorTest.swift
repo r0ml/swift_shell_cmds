@@ -50,9 +50,9 @@ extension mktempTest {
 
   /// The user's temporary directory, which ends in a slash.
   static let userTempDirectory : String = {
-    var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
+    var buf = [UInt8](repeating: 0, count: Int(PATH_MAX))
     confstr(_CS_DARWIN_USER_TEMP_DIR, &buf, buf.count)
-    return String(cString: buf)
+    return String(decoding: buf, as: UTF8.self)
   }()
 
   static let alphanumerics = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")

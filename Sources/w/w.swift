@@ -341,9 +341,10 @@ final class Entry {
         var res: UnsafeMutablePointer<addrinfo>? = nil
         if getaddrinfo(host, nil, &hints, &res) == 0, let r = res {
           if r.pointee.ai_next == nil {
-            var buf = [CChar](repeating: 0, count: Int(MAXHOSTNAMELEN))
+            var buf = [UInt8](repeating: 0, count: Int(MAXHOSTNAMELEN))
             if getnameinfo(r.pointee.ai_addr, r.pointee.ai_addrlen, &buf, socklen_t(buf.count), nil, 0, NI_NUMERICHOST) == 0 {
-              shown = String(cString: buf)
+              let end = buf.firstIndex(of: 0) ?? buf.count
+              shown = String(decoding: buf[..<end], as: UTF8.self)
             }
           }
           freeaddrinfo(r)
@@ -490,11 +491,14 @@ final class Entry {
   /// The line that says what time it is, how long the system has been up, who is on, and the load.
   func pr_header(_ now: time_t, _ nusers: Int) {
     var nowCopy = now
-    var buf = [CChar](repeating: 0, count: 64)
+    var buf = [UInt8](repeating: 0, count: 64)
 
     /* Print time of day. */
     if strftime(&buf, buf.count, use_ampm ? "%l:%M%p" : "%k:%M", localtime(&nowCopy)) != 0 {
-      xo_emit("{:time-of-day/%s} ", .string(String(cString: buf)))
+      let end = buf.firstIndex(of: 0) ?? buf.count
+      let bb = String(decoding: buf[..<end], as: UTF8.self)
+
+      xo_emit("{:time-of-day/%s} ", .string(bb))
     }
 
     /* Print how long system has been up. */

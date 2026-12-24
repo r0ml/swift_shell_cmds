@@ -62,7 +62,7 @@ MANPATH="c:d:"; export MANPATH;
     let tdx = try tmpdir("combine")
     defer { rm(tdx) }
 
-    let tdxx = try tmpdir("combine/etc/paths.d")
+//    let tdxx = try tmpdir("combine/etc/paths.d")
     let a = try tmpfile("combine/etc/paths", "a\nb\n" )
     let b = try tmpfile("combine/etc/paths.d/add-ons", "c\nd\n" )
     defer { rm(a, b) }
@@ -75,15 +75,15 @@ MANPATH="c:d:"; export MANPATH;
     let tdx = try tmpdir("order")
     defer { rm(tdx) }
 
-    let tdxx = try tmpdir("order/etc/paths.d")
+//    let tdxx = try tmpdir("order/etc/paths.d")
 
-    let a = try tmpfile("order/etc/paths", "a\nb\n" )
-    let b = try tmpfile("order/etc/paths.d/a", "z\n" )
-    let c = try tmpfile("order/etc/paths.d/1000", "y\n" )
-    let d = try tmpfile("order/etc/paths.d/0400-b", "x\n" )
-    let e = try tmpfile("order/etc/paths.d/400-a", "w\n" )
-    let f = try tmpfile("order/etc/paths.d/70def", "d\ne\nf\n" )
-    let g = try tmpfile("order/etc/paths.d/9", "c\n" )
+    let _ = try tmpfile("order/etc/paths", "a\nb\n" )
+    let _ = try tmpfile("order/etc/paths.d/a", "z\n" )
+    let _ = try tmpfile("order/etc/paths.d/1000", "y\n" )
+    let _ = try tmpfile("order/etc/paths.d/0400-b", "x\n" )
+    let _ = try tmpfile("order/etc/paths.d/400-a", "w\n" )
+    let _ = try tmpfile("order/etc/paths.d/70def", "d\ne\nf\n" )
+    let _ = try tmpfile("order/etc/paths.d/9", "c\n" )
 
     let res = "PATH=\"a:b:c:d:e:f:w:x:y:z:g:h\"; export PATH;\n"
     

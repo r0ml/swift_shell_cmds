@@ -13,7 +13,7 @@ import Darwin
     setutxent()
     while let ut = getutxent() {
       if ut.pointee.ut_type == USER_PROCESS {
-        withUnsafeBytes(of: ut.pointee.ut_user) { names.insert(Array($0.prefix { $0 != 0 })) }
+        let _ = withUnsafeBytes(of: ut.pointee.ut_user) { names.insert(Array($0.prefix { $0 != 0 })) }
       }
     }
     endutxent()

@@ -7,10 +7,11 @@ import Darwin
 ///
 /// This function understands $DISPLAY type fullhosts.
 func trimdomain(_ fullhost: String, _ hostsize: Int) -> String {
-  var buffer = [CChar](repeating: 0, count: 1024)
+  var buffer = [UInt8](repeating: 0, count: 1024)
   var domain = ""
   if gethostname(&buffer, buffer.count - 1) == 0 {
-    let name = String(cString: buffer)
+    let end = buffer.firstIndex(of: 0) ?? buffer.count
+    let name = String(decoding: buffer[..<end], as: UTF8.self)
     if let dot = name.firstIndex(of: ".") {
       domain = String(name[name.index(after: dot)...])
     }
@@ -60,7 +61,7 @@ func isDISP(_ disp: [UInt8]) -> Bool {
 /// The name of the host with the address, if the name found for it by the resolver leads back to the address (the
 /// `HOSTNAME_FOUND` result of realhostname_sa); otherwise nil.
 func realhostname(_ sa: UnsafePointer<sockaddr>, _ salen: socklen_t, _ hsize: Int) -> String? {
-  var addr = sa
+  let addr = sa
   var addrlen = salen
   var mapped = sockaddr_in()
 
@@ -88,11 +89,13 @@ func realhostname(_ sa: UnsafePointer<sockaddr>, _ salen: socklen_t, _ hsize: In
 }
 
 private func realhostnameResolve(_ addr: UnsafePointer<sockaddr>, _ addrlen: socklen_t, _ hsize: Int) -> String? {
-  var buf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+  var buf = [UInt8](repeating: 0, count: Int(NI_MAXHOST))
   if getnameinfo(addr, addrlen, &buf, socklen_t(buf.count), nil, 0, NI_NAMEREQD) != 0 {
     return nil
   }
-  let name = String(cString: buf)
+  
+  let end = buf.firstIndex(of: 0) ?? buf.count
+  let name = String(decoding: buf[..<end], as: UTF8.self)
 
   var hints = addrinfo()
   hints.ai_family = Int32(addr.pointee.sa_family)
@@ -134,9 +137,9 @@ private func realhostnameResolve(_ addr: UnsafePointer<sockaddr>, _ addrlen: soc
 
 /// The address as text of numbers.
 private func numericHost(_ addr: UnsafePointer<sockaddr>, _ addrlen: socklen_t, _ hsize: Int) -> String? {
-  var buf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+  var buf = [UInt8](repeating: 0, count: Int(NI_MAXHOST))
   if getnameinfo(addr, addrlen, &buf, socklen_t(buf.count), nil, 0, NI_NUMERICHOST) == 0 {
-    return String(String(cString: buf).utf8.prefix(hsize))
+    return String(decoding: buf[..<hsize], as: UTF8.self)
   }
   return nil
 }

@@ -12,9 +12,9 @@ import Darwin
 
   /// The name the system reports, which is what hostname must print.
   static let fullName : String = {
-    var buf = [CChar](repeating: 0, count: 256)
+    var buf = [UInt8](repeating: 0, count: 256)
     gethostname(&buf, buf.count)
-    return String(cString: buf)
+    return String(decoding: buf, as: UTF8.self)
   }()
 
   static var shortName : String { String(fullName.prefix { $0 != "." }) }
