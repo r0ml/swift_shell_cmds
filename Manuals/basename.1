@@ -111,6 +111,13 @@ and
 utilities are expected to be
 .St -p1003.2
 compatible.
+
+Unlike the POSIX implementations, these versions operate on filenames represented as
+Unicode scalar sequences.  The behavior should remain POSIX compliant, whereas an implementation 
+that used Unicode characters (possibly containing grapheme clusters) might behave differently under
+certain circumstances (i.e., where a slash scalar
+.Ql \&/
+formed part of a grapheme cluster).
 .Sh HISTORY
 The
 .Nm

@@ -90,25 +90,26 @@ import CMigration
 
     // Work on UTF-8 bytes so a "/" followed by a combining mark is still a separator
     let slash = UInt8(ascii: "/")
-    var ppath = path.utf8[...]
+    var ppath = path.unicodeScalars[...]
+    let pppath = ppath
 
     // Strip any trailing slashes
-    while ppath.last == slash {
+    while ppath.last == "/" {
       ppath = ppath.dropLast()
     }
 
     // Find the start of the dir
-    while !ppath.isEmpty && ppath.last != slash {
+    while !ppath.isEmpty && ppath.last != "/" {
       ppath = ppath.dropLast()
     }
 
     // Either the dir is "/" or there are no slashes
     if ppath.count <= 1 {
-      return path.utf8.first == slash ? "/" : "."
+      return pppath.first == "/" ? "/" : "."
     }
 
     // Strip the separating slashes
-    while ppath.last == slash {
+    while ppath.last == "/" {
       ppath = ppath.dropLast()
     }
 
@@ -123,6 +124,6 @@ import CMigration
       throw CmdErr(1, POSIXErrno(Errno.fileNameTooLong).localizedDescription)
     }
 
-    return String(Substring(ppath))
+    return String(String.UnicodeScalarView(ppath))
   }
 }
