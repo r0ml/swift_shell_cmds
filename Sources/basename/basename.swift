@@ -43,8 +43,6 @@ import CMigration
 
   var options : CommandOptions!
 
-  // the actual main function, with the commandline arguments passed in so that testing
-  // can invoke the main with mocked command line arguments
   func parseOptions() throws(CmdErr) -> CommandOptions {
     var opts = CommandOptions()
     var aflag = false

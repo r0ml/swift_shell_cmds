@@ -73,7 +73,7 @@ extension Env {
    * copied until the processing gets to a terminating "'".
    *
    * Within a double-quoted string, many more "\"-style escape sequences
-   * are recognized, mostly copied from what is recognized in the `printf'
+   * are recognized, mostly copied from what is recognized in the `printf`
    * command.  Some OS's will not allow a literal blank character to be
    * included in the one argument that they recognize on a shebang-line,
    * so a few additional escape-sequences are defined to provide ways to
@@ -82,7 +82,7 @@ extension Env {
    * Within a double-quoted string "\_" is turned into a literal blank.
    * (Inside of a single-quoted string, the two characters are just copied)
    * Outside of a quoted string, "\_" is treated as both a blank, and the
-   * end of the current argument.  So with a shelbang-line of:
+   * end of the current argument.  So with a shebang-line of:
    *    #!/usr/bin/env -SA=avalue\_perl
    * the -S value would be broken up into arguments "A=avalue" and "perl".
    *

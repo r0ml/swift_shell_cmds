@@ -84,7 +84,7 @@ import CMigration
     while i < b.count {
       let ch = b[i]
       i += 1
-      guard ch == 0x5C, i < b.count else {
+      guard ch == UInt8(ascii: "\\"), i < b.count else {
         out.append(ch)
         continue
       }
