@@ -31,7 +31,7 @@
  * SUCH DAMAGE.
  */
 
-import CMigration
+import CMigration 
 
 @main struct Echo : ShellCommand {
   struct CommandOptions {
@@ -39,88 +39,71 @@ import CMigration
     var nflag = false
     var posix = false
   }
-
+  
   var options : CommandOptions!
-
+  
   /// echo has no options to get wrong: whatever is given is something to print.
   let usage = "usage: echo [-n] [string ...]"
-
+  
   func parseOptions() throws(CmdErr) -> CommandOptions {
     var opts = CommandOptions()
     opts.args = Array(CommandLine.arguments.dropFirst()) // drop the executable name
     opts.posix = Environment["POSIXLY_CORRECT"] != nil || Environment["POSIX_PEDANTIC"] != nil
-
+    
     if !opts.posix && opts.args.first == "-n" {
       opts.nflag = true
       opts.args.removeFirst()
     }
     return opts
   }
-
+  
   func runCommand() throws(CmdErr) {
-    var out: [UInt8] = []
-    var stopped = false
     for (i, arg) in options.args.enumerated() {
-      if i > 0 { out.append(0x20) }
-      if !Self.appendOperand(arg, to: &out, posix: options.posix) {
-        stopped = true
-        break
-      }
+      if i > 0 { print(" ", terminator: "") }
+      // `\c` suppresses the trailing newline and discards all further output.
+      if printArg(arg) { return }
     }
-
-    // `\c` suppresses the trailing newline and discards all further output.
-    if !options.nflag && !stopped {
-      out.append(0x0A)
-    }
-
-    let _ = try? FileDescriptor.standardOutput.writeAll(out)
-  }
-
+    if !options.nflag { print("") }
+  }    
+  
   /// Appends the bytes for one operand.  Returns false if `\c` was encountered.
   /// Outside of POSIX mode, `\c` is the only recognized escape sequence.
-  static func appendOperand(_ arg: String, to out: inout [UInt8], posix: Bool) -> Bool {
-    let b = Array(arg.utf8)
-    var i = 0
-    while i < b.count {
-      let ch = b[i]
-      i += 1
-      guard ch == UInt8(ascii: "\\"), i < b.count else {
-        out.append(ch)
-        continue
-      }
-      let z = b[i]
-      i += 1
-      if z == UInt8(ascii: "c") { return false }
-      if !posix {
-        // only \c is special here; any other backslash is literal and the next character is
-        // looked at afresh (so "\\c" is a backslash followed by \c)
-        out.append(ch)
-        i -= 1
-        continue
-      }
-      switch z {
-        case UInt8(ascii: "a"): out.append(0x07)
-        case UInt8(ascii: "b"): out.append(0x08)
-        case UInt8(ascii: "f"): out.append(0x0C)
-        case UInt8(ascii: "n"): out.append(0x0A)
-        case UInt8(ascii: "r"): out.append(0x0D)
-        case UInt8(ascii: "t"): out.append(0x09)
-        case UInt8(ascii: "v"): out.append(0x0B)
-        case UInt8(ascii: "\\"): out.append(0x5C)
-        case UInt8(ascii: "0"):
-          // up to three further octal digits
-          var num = 0, j = 0
-          while j < 3, i < b.count, b[i] >= 0x30, b[i] <= 0x37 {
-            num = num * 8 + Int(b[i] - 0x30)
-            i += 1
-            j += 1
-          }
-          out.append(UInt8(truncatingIfNeeded: num))
-        default:
-          out.append(ch)
-          out.append(z)
-      }
+  func printArg(_ arg: String) -> Bool {
+    var res = Substring()
+    var aa = Substring(arg)
+    var b = false
+    if let m = arg.firstRange(of: "\\c") {
+      aa = arg[..<m.lowerBound]
+      b = true
     }
-    return true
+
+    while let k = aa.firstIndex(of: "\\") {
+      let bb = aa.prefix(upTo: k)
+      res.append(contentsOf: bb)
+      aa = aa.suffix(from: k).dropFirst()
+      if aa.isEmpty {
+        res.append("\\")
+        print(res, terminator: "")
+        return b
+      }
+      let k = aa.first 
+      var j = k == nil ? "" : String(k!)
+      switch options.posix ? k : k == "c" ? "c" : "\u{ff}" {
+        case "a": j = "\u{7}"
+        case "b": j = "\u{8}"
+        case "f": j = "\u{c}"
+        case "n": j = "\u{a}"
+        case "r": j = "\u{d}"
+        case "t": j = "\u{9}"
+        case "v": j = "\u{b}"
+        case "\\": j = "\\"
+        default: j = "\\"+String(j)
+      }
+      res.append(contentsOf: j)
+      aa = aa.dropFirst()
+    }
+    res.append(contentsOf: aa)
+    print(res, terminator: "")
+    return b
   }
 }

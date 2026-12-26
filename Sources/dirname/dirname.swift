@@ -88,8 +88,7 @@ import CMigration
       return "."
     }
 
-    // Work on UTF-8 bytes so a "/" followed by a combining mark is still a separator
-    let slash = UInt8(ascii: "/")
+    // Work on Unicode scalars so a "/" followed by a combining mark is still a separator
     var ppath = path.unicodeScalars[...]
     let pppath = ppath
 
