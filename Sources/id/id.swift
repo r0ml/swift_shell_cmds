@@ -159,7 +159,7 @@ import CMigration
     var pw = pwx
 
     if options.Aflag {
-      auditid();
+      try auditid();
       return
     }
 
@@ -356,12 +356,12 @@ import CMigration
     print("");
   }
   
-  func auditid() {
+  func auditid() throws(CmdErr) {
     let info: AuditInfo
     do {
       info = try getAuditInfo()
     } catch {
-      err(1, "getaudit_addr")
+      throw CmdErr(1, errno: error)
     }
 
     /// Eight hex digits, zero padded

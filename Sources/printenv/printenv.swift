@@ -62,7 +62,7 @@ import CMigration
       guard let entry = entries.first(where: {
         $0.count > wanted.count && $0[wanted.count] == UInt8(ascii: "=") && $0.starts(with: wanted)
       }) else {
-        exit(1)
+        throw CmdErr(1, "")
       }
       output = Array(entry[(wanted.count + 1)...]) + [UInt8(ascii: "\n")]
     } else {

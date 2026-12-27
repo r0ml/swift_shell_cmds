@@ -96,7 +96,7 @@ final class Entry {
     let argv = CommandLine.unsafeArgv
     let argc = xo_parse_args(CommandLine.argc, argv)
     if argc < 0 {
-      exit(1)
+      throw CmdErr(1, "")
     }
     let arguments = (0..<Int(argc)).map { String(cString: argv[$0]!) }
 
@@ -385,7 +385,7 @@ final class Entry {
         if xo_finish() < 0 {
           xo_err(1, "stdout")
         }
-        exit(0)
+        return
       }
 
       xo_emit("{T:/%-*.*s} {T:/%-*.*s} {T:/%-*.*s}  {T:/%s}",
@@ -485,7 +485,7 @@ final class Entry {
     if xo_finish() < 0 {
       xo_err(1, "stdout")
     }
-    exit(0)
+    return
   }
 
   /// The line that says what time it is, how long the system has been up, who is on, and the load.

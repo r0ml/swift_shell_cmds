@@ -35,7 +35,7 @@
 import CMigration
 
 extension find {
-  func printlong(name: String, accpath: String, sb: Stat) {
+  func printlong(name: String, accpath: String, sb: Stat) throws(CmdErr) {
     
     func pad(_ s: String, _ width: Int, left: Bool = false) -> String {
       let fill = String(repeating: " ", count: max(0, width - s.count))
@@ -61,7 +61,7 @@ extension find {
     if sb.type == .symbolicLink {
       line += linkTarget(accpath)
     }
-    emit(line)
+    try emit(line)
   }
   
   func formatTime(_ ftime: Int) -> String {

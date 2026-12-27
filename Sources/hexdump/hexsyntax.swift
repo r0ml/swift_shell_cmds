@@ -36,15 +36,15 @@
 import CMigration
 
 extension hexdump {
-  func newsyntax(_ opts : inout CommandOptions) throws {
+  func newsyntax(_ opts : inout CommandOptions) throws(CmdErr) {
     
     // See if the command was called as "hd" -- which implies "-C"
     let farg = CommandLine.arguments[0]
     if farg.hasSuffix("hd") {
       /* "Canonical" format, implies -C. */
-      add("\"%08.8_Ax\n\"")
-      add("\"%08.8_ax  \" 8/1 \"%02x \" \"  \" 8/1 \"%02x \" ")
-      add("\"  |\" 16/1 \"%_p\" \"|\\n\"")
+      try add("\"%08.8_Ax\n\"")
+      try add("\"%08.8_ax  \" 8/1 \"%02x \" \"  \" 8/1 \"%02x \" ")
+      try add("\"  |\" 16/1 \"%_p\" \"|\\n\"")
     }
     
     let go = BSDGetopt("bcCde:f:n:os:vx")
@@ -56,20 +56,20 @@ extension hexdump {
 //      let ch = Character.from(UInt8(chx))
       switch (ch) {
       case "b":
-        add("\"%07.7_Ax\n\"")
-        add("\"%07.7_ax \" 16/1 \"%03o \" \"\\n\"")
+        try add("\"%07.7_Ax\n\"")
+        try add("\"%07.7_ax \" 16/1 \"%03o \" \"\\n\"")
       case "c":
-        add("\"%07.7_Ax\n\"")
-        add("\"%07.7_ax \" 16/1 \"%3_c \" \"\\n\"")
+        try add("\"%07.7_Ax\n\"")
+        try add("\"%07.7_ax \" 16/1 \"%3_c \" \"\\n\"")
       case "C":
-        add("\"%08.8_Ax\n\"")
-        add("\"%08.8_ax  \" 8/1 \"%02x \" \"  \" 8/1 \"%02x \" ")
-        add("\"  |\" 16/1 \"%_p\" \"|\\n\"")
+        try add("\"%08.8_Ax\n\"")
+        try add("\"%08.8_ax  \" 8/1 \"%02x \" \"  \" 8/1 \"%02x \" ")
+        try add("\"  |\" 16/1 \"%_p\" \"|\\n\"")
       case "d":
-        add("\"%07.7_Ax\n\"")
-        add("\"%07.7_ax \" 8/2 \"  %05u \" \"\\n\"")
+        try add("\"%07.7_Ax\n\"")
+        try add("\"%07.7_ax \" 8/2 \"  %05u \" \"\\n\"")
       case "e":
-        add(optarg)
+        try add(optarg)
       case "f":
         try addfile(optarg)
       case "n":
@@ -77,12 +77,12 @@ extension hexdump {
         // atoi(3): anything that isn't a leading number counts as 0
         let length = atoi(oa)
         if length < 0 {
-          errx(1, "\(oa): bad length value")
+          throw CmdErr(1, "\(oa): bad length value")
         }
         self.length = length
       case "o":
-        add("\"%07.7_Ax\n\"")
-        add("\"%07.7_ax \" 8/2 \" %06o \" \"\\n\"")
+        try add("\"%07.7_Ax\n\"")
+        try add("\"%07.7_ax \" 8/2 \" %06o \" \"\\n\"")
       case "s":
         let oa = optarg
         // the suffix is whatever follows the number, so it has to be read while the C string is alive
@@ -91,7 +91,7 @@ extension hexdump {
         var lskip = Int64(scanned.value)
         let suffix: Character? = scanned.consumed < digits.count ? Character(UnicodeScalar(digits[scanned.consumed])) : nil
         if lskip < 0 {
-          errx(1, "\(oa): bad skip value")
+          throw CmdErr(1, "\(oa): bad skip value")
         }
         switch suffix {
         case "b":
@@ -109,8 +109,8 @@ extension hexdump {
       case "v":
           opts.vflag = .ALL
       case "x":
-        add("\"%07.7_Ax\n\"")
-        add("\"%07.7_ax \" 8/2 \"   %04x \" \"\\n\"")
+        try add("\"%07.7_Ax\n\"")
+        try add("\"%07.7_ax \" 8/2 \"   %04x \" \"\\n\"")
       case "?":
         throw CmdErr(1)
       default:
@@ -119,8 +119,8 @@ extension hexdump {
     }
     
     if fsArray.count == 0 {
-      add("\"%07.7_Ax\n\"")
-      add("\"%07.7_ax \" 8/2 \"%04x \" \"\\n\"")
+      try add("\"%07.7_Ax\n\"")
+      try add("\"%07.7_ax \" 8/2 \"%04x \" \"\\n\"")
     }
     
       opts.args = ArraySlice(go.remaining)

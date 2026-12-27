@@ -65,7 +65,7 @@ import CMigration
       if second == UInt8(ascii: "-") || (second >= 0x30 && second <= 0x39) {
         let number = String(first.dropFirst())
         guard let n = parseIncrement(number) else {
-          errx(1, "\(number): invalid nice value")
+          throw CmdErr(1, "\(number): invalid nice value")
         }
         opts.niceness = n
         args.removeFirst()
@@ -77,7 +77,7 @@ import CMigration
       switch ch {
       case "n":
         guard let n = parseIncrement(optarg) else {
-          errx(1, "\(optarg): invalid nice value")
+          throw CmdErr(1, "\(optarg): invalid nice value")
         }
         opts.niceness = n
       default:

@@ -108,7 +108,7 @@ let HAVE_REPS = 8
       case "w":
           // the format lives in a buffer of BUFSIZ (1024) bytes
           if optarg.utf8.count >= FORMAT_SIZE {
-            errx(1, "-\(ch) word too long")
+            throw CmdErr(1, "-\(ch) word too long")
           }
           opts.format = optarg
           opts.haveFormat = true
@@ -120,7 +120,7 @@ let HAVE_REPS = 8
           // atoi(3): a leading number, and anything else counts as 0
           let p = Int(leadingInt32(optarg))
           if p < 0 {
-            errx(1, "bad precision value")
+            throw CmdErr(1, "bad precision value")
           }
           opts.prec = p
           opts.haveFormat = true
@@ -140,7 +140,7 @@ let HAVE_REPS = 8
         if !is_default(opts.args[3]) {
         switch scanDouble(opts.args[3]) {
         case .value(let v): s = v
-        case .mismatch: errx(1, "bad s value: \(opts.args[3])")
+        case .mismatch: throw CmdErr(1, "bad s value: \(opts.args[3])")
         case .endOfInput: break   // sscanf reports end of input, which isn't a failure here
         }
           opts.mask |= HAVE_STEP
@@ -182,7 +182,7 @@ let HAVE_REPS = 8
         if !is_default(opts.args[0]) {
         switch scanLong(opts.args[0]) {
         case .value(let v): reps = v
-        case .mismatch: errx(1, "bad reps value: \(opts.args[0])")
+        case .mismatch: throw CmdErr(1, "bad reps value: \(opts.args[0])")
         case .endOfInput: break
         }
           opts.mask |= HAVE_REPS
@@ -190,9 +190,9 @@ let HAVE_REPS = 8
     case 0:
       throw CmdErr(1)
     default:
-        errx(1, "too many arguments.  What do you mean by \(opts.args[4])?")
+        throw CmdErr(1, "too many arguments.  What do you mean by \(opts.args[4])?")
     }
-    getformat(&opts)
+    try getformat(&opts)
     
     if opts.prec == -1 {
       opts.prec = 0
@@ -220,7 +220,7 @@ let HAVE_REPS = 8
           reps = cLong((ender - begin + s) / s)
         }
         if reps <= 0 {
-          errx(1, "impossible stepsize")
+          throw CmdErr(1, "impossible stepsize")
         }
           opts.mask = 0
       case HAVE_REPS, HAVE_REPS | HAVE_STEP:
@@ -233,7 +233,7 @@ let HAVE_REPS = 8
           if opts.randomize {
           begin = BEGIN_DEF
         } else if reps == 0 {
-          errx(1, "must specify begin if reps == 0")
+          throw CmdErr(1, "must specify begin if reps == 0")
         }
         begin = ender - Double(reps) * s + s
           opts.mask = 0
@@ -250,7 +250,7 @@ let HAVE_REPS = 8
       case HAVE_REPS | HAVE_BEGIN | HAVE_ENDER:
           if !opts.randomize {
           if reps == 0 {
-            errx(1, "infinite sequences cannot be bounded")
+            throw CmdErr(1, "infinite sequences cannot be bounded")
           } else if reps == 1 {
             s = 0.0
           } else {
@@ -262,7 +262,7 @@ let HAVE_REPS = 8
           if !opts.randomize && s != 0.0 {
           let t = cLong((ender - begin + s) / s)
           if t <= 0 {
-            errx(1, "impossible stepsize")
+            throw CmdErr(1, "impossible stepsize")
           }
           if t < reps {
             reps = t
@@ -270,7 +270,7 @@ let HAVE_REPS = 8
         }
           opts.mask = 0
       default:
-        errx(1, "bad mask")
+        throw CmdErr(1, "bad mask")
       }
     }
     if reps == 0 {
@@ -297,7 +297,7 @@ let HAVE_REPS = 8
       while i <= reps || opts.infinity {
         y = Double(UInt32.random(in: .min ... .max)) / divisor
         if (putdata(y * x + begin, (reps - i == 0) && !opts.infinity) != 0) {
-          errx(1, "range error in conversion")
+          throw CmdErr(1, "range error in conversion")
         }
         i += 1
       }
@@ -306,7 +306,7 @@ let HAVE_REPS = 8
       var i = 1
       while i <= reps || opts.infinity {
         if (putdata(x, (reps - i == 0) && !opts.infinity) != 0) {
-          errx(1, "range error in conversion")
+          throw CmdErr(1, "range error in conversion")
         }
         x += s
         i += 1
@@ -505,7 +505,7 @@ let HAVE_REPS = 8
     return str[str.index(after: dot)...].prefix { $0.isASCII && $0.isNumber }.count
   }
   
-  func getformat(_ opts : inout CommandOptions) {
+  func getformat(_ opts : inout CommandOptions) throws(CmdErr) {
     if opts.boring { return }
     
     let f = Array(opts.format)
@@ -529,20 +529,20 @@ let HAVE_REPS = 8
     if p >= f.count && !opts.chardata {
       let conversion = "%.\(opts.prec)f"
       if conversion.utf8.count >= room {
-        errx(1, "-w word too long")
+        throw CmdErr(1, "-w word too long")
       }
       // With no precision the original makes "%.-1f", which the C library reads as "%-1.0f" (precision 0, then
       // "-1" as a flag and a width).  That is "%.0f", since a width of 1 never pads.
       opts.format.append(opts.prec < 0 ? "%.0f" : conversion)
     } else if p >= f.count && opts.chardata {
       if 2 >= room {
-        errx(1, "-w word too long")
+        throw CmdErr(1, "-w word too long")
       }
       opts.format.append("%c")
       opts.intdata = true
     } else if p + 1 >= f.count {
       if room <= 0 {
-        errx(1, "-w word too long")
+        throw CmdErr(1, "-w word too long")
       }
       opts.format.append("%")         // cannot end in single %
     } else {
@@ -551,16 +551,16 @@ let HAVE_REPS = 8
        * %[#][ ][{+,-}][0-9]*[.[0-9]*]? where ? must be one of
        * [l]{d,i,o,u,x} or {f,e,g,E,G,d,o,x,D,O,U,X,c,u}
        */
-      func broken(_ at: Int) -> Never {
+      func broken(_ at: Int) throws(CmdErr) -> Never {
         let last = min(at, f.count - 1)
-        errx(1, "illegal or unsupported format '\(String(f[p...last]))'")
+        throw CmdErr(1, "illegal or unsupported format '\(String(f[p...last]))'")
       }
       
       var q = p + 1
       var dot = 0, hash = 0, space = 0, sign = 0, numbers = 0
       while q >= f.count || !(f[q].isASCII && f[q].isLetter) {
         if q >= f.count {
-          broken(q)
+          try broken(q)
         }
         let c = f[q]
         if c.isASCII && c.isNumber {
@@ -579,7 +579,7 @@ let HAVE_REPS = 8
           dot += 1
           q += 1
         } else {
-          broken(q)
+          try broken(q)
         }
       }
       
@@ -587,7 +587,7 @@ let HAVE_REPS = 8
         opts.longdata = true
         q += 1
         if q < f.count && f[q] == "l" {
-          broken(q)
+          try broken(q)
         }
       }
       
@@ -602,39 +602,39 @@ let HAVE_REPS = 8
         if !opts.longdata {
           opts.intdata = true
         } else {
-          broken(q)
+          try broken(q)
         }
       case "O", "U":
         if !opts.longdata {
           opts.intdata = true
           opts.nosign = true
         } else {
-          broken(q)
+          try broken(q)
         }
       case "c":
         if !(opts.intdata || opts.longdata) {
           opts.chardata = true
         } else {
-          broken(q)
+          try broken(q)
         }
       case "f", "e", "g", "E", "G":
         if opts.longdata {
-          broken(q)
+          try broken(q)
         }
       default:
         // includes h n p q s L $ *
-        broken(q)
+        try broken(q)
       }
       
       q += 1
       while q < f.count {
         if f[q] == "%" && q + 1 < f.count && f[q + 1] != "%" {
-          errx(1, "too many conversions")
+          throw CmdErr(1, "too many conversions")
         } else if f[q] == "%" && q + 1 < f.count && f[q + 1] == "%" {
           q += 1
         } else if f[q] == "%" && q + 1 >= f.count {
           if opts.format.utf8.count + 1 >= FORMAT_SIZE {
-            errx(1, "-w word too long")
+            throw CmdErr(1, "-w word too long")
           }
           opts.format.append("%")
           break

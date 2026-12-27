@@ -78,16 +78,14 @@ import CMigration
       do {
         try Sysctl.setString("kern.hostname", arg)
       } catch {
-        warnc(error, "sethostname")
-        exit(1)
+        throw CmdErr(1, errno: error)
       }
     } else {
       var hostname: String
       do {
         hostname = try Sysctl.getString("kern.hostname")
       } catch {
-        warnc(error, "gethostname")
-        exit(1)
+        throw CmdErr(1, errno: error)
       }
       if options.sflag != 0 {
         hostname = String(hostname.prefix { $0 != "." })

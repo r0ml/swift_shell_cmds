@@ -107,10 +107,10 @@ import CMigration
 
       if !haveprio {
         guard let n = parseNumber(arg) else {
-          errx(1, "priority argument \(arg) is invalid.")
+          throw CmdErr(1, "priority argument \(arg) is invalid.")
         }
         if n.erange {
-          errx(1, "priority argument \(arg) is out of range.")
+          throw CmdErr(1, "priority argument \(arg) is out of range.")
         }
         prio = min(max(n.value, Priority.minimum), Priority.maximum)
         haveprio = true

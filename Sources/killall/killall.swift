@@ -69,8 +69,7 @@ import CMigration
   // MARK: signals
 
   /// Writes the signal names, starting a new line once 75 columns have been used.
-  func printsig(_ fpx: FileDescriptor) {
-    var fp = fpx
+  func printsig() -> String {
     var output = ""
     var offset = 0
     for n in 1..<Signal.count {
@@ -81,13 +80,11 @@ import CMigration
         offset = 0
       }
     }
-    print(output, to: &fp)
+    return output
   }
 
-  func nosig(_ name: String) -> Never {
-    warnx("unknown signal \(name); valid signals:")
-    printsig(FileDescriptor.standardError)
-    exit(1)
+  func nosig(_ name: String) throws(CmdErr) -> Never {
+    throw CmdErr(1, "unknown signal \(name); valid signals:\n" + printsig())
   }
 
   func isASCIIDigit(_ c: UInt8) -> Bool { c >= 0x30 && c <= 0x39 }
@@ -116,19 +113,19 @@ import CMigration
       if OPTIONS.utf8.contains(c) {
         return nil
       }
-      nosig(String(bare))
+      try nosig(String(bare))
     } else if isASCIIDigit(c) {
       guard name.utf8.allSatisfy(isASCIIDigit) else {
-        errx(1, "illegal signal number: \(name)")
+        throw CmdErr(1, "illegal signal number: \(name)")
       }
       // strtol saturates, and the result is then truncated to an int
       let sig = Int32(truncatingIfNeeded: Int(name) ?? Int.max)
       if sig < 0 || Int(sig) >= Signal.count {
-        nosig(name)
+        try nosig(name)
       }
       return sig
     }
-    nosig(name)
+    try nosig(name)
   }
 
   // MARK: options
@@ -167,7 +164,7 @@ import CMigration
       case "I":
         opts.Iflag = true
       case "l":
-        printsig(FileDescriptor.standardOutput)
+        print(printsig())
         opts.justPrint = true
         return opts
       case "m":
@@ -216,20 +213,20 @@ import CMigration
   var out = FileStream(FileDescriptor.standardOutput)
 
   /// Writes `text` and `terminator` to standard output.
-  func emit(_ text: String, terminator: String = "\n") {
+  func emit(_ text: String, terminator: String = "\n") throws(CmdErr) {
     do {
       try out.write(Array(text.utf8) + Array(terminator.utf8))
     } catch {
-      errx(1, "stdout: \(POSIXErrno(error.code).description)")
+      throw CmdErr(1, "stdout: \(POSIXErrno(error.code).description)")
     }
   }
 
   /// Writes out whatever is waiting in the buffer for standard output.
-  func flushOut() {
+  func flushOut() throws(CmdErr) {
     do {
       try out.flush()
     } catch {
-      errx(1, "stdout: \(POSIXErrno(error.code).description)")
+      throw CmdErr(1, "stdout: \(POSIXErrno(error.code).description)")
     }
   }
 
@@ -251,15 +248,14 @@ import CMigration
       do {
         sb = try FilePath(buf).stat(followTargetSymlink: true)
       } catch {
-        warnc(error, "stat(\(buf))")
-        exit(1)
+        throw CmdErr(1, errno: error) // , "stat(\(buf))")
       }
       if sb.type != .characterSpecial {
-        errx(1, "\(buf): not a character device")
+        throw CmdErr(1, "\(buf): not a character device")
       }
       tdev = sb.specialDeviceID
       if opts.dflag {
-        emit("ttydev:0x" + String(UInt32(bitPattern: tdev.rawValue), radix: 16))
+        try emit("ttydev:0x" + String(UInt32(bitPattern: tdev.rawValue), radix: 16))
       }
     }
 
@@ -274,7 +270,7 @@ import CMigration
         }
         uid = UserID(UInt32(truncatingIfNeeded: pw.userId))
         if opts.dflag {
-          emit("uid:\(Int32(bitPattern: uid.rawValue))")
+          try emit("uid:\(Int32(bitPattern: uid.rawValue))")
         }
       }
     } else {
@@ -284,7 +280,7 @@ import CMigration
           opts.user = pw.name
         }
         if opts.dflag {
-          emit("uid:\(Int32(bitPattern: uid.rawValue))")
+          try emit("uid:\(Int32(bitPattern: uid.rawValue))")
         }
       }
     }
@@ -302,15 +298,14 @@ import CMigration
     do {
       procs = try listProcesses(selection)
     } catch {
-      flushOut()
+      try flushOut()
       if error.code == 0 {
-        errx(1, "could not get size from sysctl(KERN_PROC)")
+        throw CmdErr(1, "could not get size from sysctl(KERN_PROC)")
       }
-      warnc(error, "could not sysctl(KERN_PROC)")
-      exit(1)
+      throw CmdErr(1, errno: error)
     }
     if opts.dflag {
-      emit("nprocs \(procs.count)")
+      try emit("nprocs \(procs.count)")
     }
 
     let mypid = processId
@@ -375,8 +370,8 @@ import CMigration
       }
 
       if matched && opts.Iflag {
-        emit("Send signal \(sig) to \(thiscmd) (pid \(thispid))? ", terminator: "")
-        flushOut()
+        try emit("Send signal \(sig) to \(thiscmd) (pid \(thispid))? ", terminator: "")
+        try flushOut()
         // only the first character of the answer counts; the rest of the line is read and ignored
         if let first = readLine()?.first, first == "y" || first == "Y" {
         } else {
@@ -388,10 +383,10 @@ import CMigration
       }
 
       if opts.dflag {
-        emit("sig:\(sig), cmd:\(thiscmd), pid:\(thispid), dev:0x" + String(UInt64(bitPattern: Int64(thistdev)), radix: 16))
+        try emit("sig:\(sig), cmd:\(thiscmd), pid:\(thispid), dev:0x" + String(UInt64(bitPattern: Int64(thistdev)), radix: 16))
       }
       if opts.vflag || opts.sflag {
-        emit("kill -\(signames[Int(sig)]) \(thispid)")
+        try emit("kill -\(signames[Int(sig)]) \(thispid)")
       }
 
       killed += 1
@@ -399,14 +394,14 @@ import CMigration
         do {
           try Signal(sig).send(to: thispid)
         } catch {
-          flushOut()
+          try flushOut()
           warnc(error, "warning: kill -\(signames[Int(sig)]) \(thispid)")
           errors = 1
         }
       }
     }
 
-    flushOut()
+    try flushOut()
     if killed == 0 {
       if !opts.qflag {
         var se = FileDescriptor.standardError

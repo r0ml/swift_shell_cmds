@@ -114,7 +114,7 @@ import Darwin
           opts.fmt = optarg
         case "I":
           if opts.Rflag {
-            multipleformats()
+            try multipleformats()
           }
           opts.Iflag = true
           if optarg.isEmpty {
@@ -123,7 +123,7 @@ import Darwin
           }
           for i in 0...iso8601_fmts.count {
             if i == iso8601_fmts.count {
-              iso8601_usage(optarg)
+              try iso8601_usage(optarg)
               break
             }
 
@@ -138,7 +138,7 @@ import Darwin
           break
         case "R":
           if opts.Iflag {
-            multipleformats()
+            try multipleformats()
           }
           opts.Rflag = true
         case "r":
@@ -176,7 +176,7 @@ import Darwin
 
     if let firstArg = opts.argv.first, firstArg.hasPrefix("+") {
       if opts.Iflag {
-        multipleformats()
+        try multipleformats()
       }
       opts.format = String(firstArg.dropFirst())
       opts.argv.removeFirst()
@@ -191,7 +191,7 @@ import Darwin
 
     if let firstArg = opts.argv.first, firstArg.hasPrefix("+") {
       if opts.Iflag {
-        multipleformats()
+        try multipleformats()
       }
       opts.format = String(firstArg.dropFirst())
     }
@@ -213,11 +213,12 @@ import Darwin
     }
 
     if options.Iflag {
-      printisodate(lt, options.iso8601_subset)
+      try printisodate(lt, options.iso8601_subset)
+    } else {
+      
+      // (the RFC 2822 form has the English names, whatever the locale)
+      try printdate(options.format == rfc2822_format ? formatRFC2822(lt) : formatTime(options.format, lt))
     }
-
-    // (the RFC 2822 form has the English names, whatever the locale)
-    printdate(options.format == rfc2822_format ? formatRFC2822(lt) : formatTime(options.format, lt))
   }
 
   /// "%a, %d %b %Y %T %z" with the names of days and months in English.
@@ -260,17 +261,15 @@ import Darwin
     return out
   }
 
-  func printdate(_ buf: String) {
+  func printdate(_ buf: String) throws(CmdErr) {
     do {
       try FileDescriptor.standardOutput.writeAll(Array((buf + "\n").utf8))
     } catch {
-      warnc((error as? Errno) ?? Errno.ioError, "stdout")
-      exit(1)
+      throw CmdErr(1, errno: POSIXErrno((error as? Errno) ?? Errno.ioError, reason: "stdout"))
     }
-    exit(0)
   }
 
-  func printisodate(_ lt: POSIXtime, _ iso8601_subset: [iso8601_fmt]) {
+  func printisodate(_ lt: POSIXtime, _ iso8601_subset: [iso8601_fmt]) throws(CmdErr) {
     var fmtbuf : String = ""
 
     for it in iso8601_subset {
@@ -285,7 +284,7 @@ import Darwin
       buf += tz
     }
 
-    printdate(buf )
+    try printdate(buf )
   }
 
   /// Interprets the "new date" operand (either via `-f` and strptime(3), or in the default
@@ -403,7 +402,7 @@ import Darwin
       Darwin.pututxline(&utx)
       var ts = timespec(tv_sec: newTime.secs, tv_nsec: 0)
       if clock_settime(CLOCK_REALTIME, &ts) != 0 {
-        err(1, "clock_settime")
+        throw CmdErr(1, errno: POSIXErrno(reason: "clock_settime") )
       }
       utx.ut_type = Int16(Darwin.NEW_TIME)
       Darwin.gettimeofday(&utx.ut_tv, nil)
@@ -464,12 +463,12 @@ import Darwin
 
   var badformat = CmdErr(1, "illegal time format")
 
-  func iso8601_usage(_ badarg: String) {
-    err(1, "invalid argument '\(badarg)' for -I")
+  func iso8601_usage(_ badarg: String) throws(CmdErr) {
+    throw CmdErr(1, "invalid argument '\(badarg)' for -I")
   }
 
-  func multipleformats() {
-    err(1, "multiple output formats specified")
+  func multipleformats() throws(CmdErr) {
+    throw CmdErr(1, "multiple output formats specified")
   }
 
   var usage : String { get {

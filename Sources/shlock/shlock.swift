@@ -36,7 +36,6 @@ import CMigration
 @main final class shlock : ShellCommand {
 
   let LOCK_SET = 0
-  let LOCK_FAIL = 1
 
   let LOCK_GOOD = 0
   let LOCK_BAD = 1
@@ -97,7 +96,7 @@ import CMigration
           } else {
             x += 1
             if x >= av.count {
-              bad_usage()
+              throw CmdErr(1)
             }
             opts.pid = atoi(Array(av[x].utf8))
           }
@@ -108,27 +107,21 @@ import CMigration
           } else {
             x += 1
             if x >= av.count {
-              bad_usage()
+              throw CmdErr(1)
             }
             opts.file = av[x]
           }
         default:
-          bad_usage()
+          throw CmdErr(1)
         }
       }
       x += 1
     }
 
     if opts.file == nil || (!opts.onlyCheck && opts.pid <= 0) {
-      bad_usage()
+      throw CmdErr(1)
     }
     return opts
-  }
-
-  func bad_usage() -> Never {
-    var se = FileDescriptor.standardError
-    print("\(Pname): USAGE: \(Pname) [-du] [-p PID] -f file", to: &se)
-    exit(LOCK_FAIL)
   }
 
   /// `dprintf` of the C version: shown only when asked for.
@@ -420,7 +413,7 @@ import CMigration
     }
 
     if !mklock(file, o.pid, o.uucpstyle) {
-      throw CmdErr(LOCK_FAIL)
+      throw CmdErr(1)
     }
   }
 }

@@ -230,7 +230,7 @@ import CMigration
                 if (length == 0) || (ateof && !nn) {
                     if odmode && address < skip {
                         flushOutput()
-                        errx(1, "cannot skip past end of input")
+                        throw CmdErr(1, "cannot skip past end of input")
                     }
                     if need == blocksize {
                         return false
@@ -324,7 +324,7 @@ import CMigration
                 if (skip != 0) {
                   let lf = statok ? opts.args.first! : "stdin"
                     lastFile = lf
-                    doskip(fname: lf, statok: statok)
+                    try doskip(fname: lf, statok: statok)
                 }
               opts.args = opts.args.dropFirst()
                 if (skip == 0) {
@@ -333,7 +333,7 @@ import CMigration
             }
         }
         
-        func doskip(fname: String, statok: Bool) {
+        func doskip(fname: String, statok: Bool) throws(CmdErr) {
             var sb: Stat? = nil
 
             if statok {
@@ -341,8 +341,7 @@ import CMigration
                     sb = try input.stat()
                 } catch {
                     flushOutput()
-                    warnc(error, fname)
-                    exit(1)
+                  throw CmdErr(1, errno: error)
                 }
                 if let sb, sb.type == .regular && skip > sb.size {
                     address += sb.size

@@ -190,13 +190,13 @@ enum Token {
     }
   }
 
-  func syntaxError() -> Never {
-    errx(ERR_EXIT, "syntax error")
+  func syntaxError() throws(CmdErr) -> Never {
+    throw CmdErr(ERR_EXIT, "syntax error")
   }
 
   /// Applies the operator on top of the stack to the two values on top of the other.
   func reduce() throws(CmdErr) {
-    guard case .binary(let op)? = pending.popLast() else { syntaxError() }
+    guard case .binary(let op)? = pending.popLast() else { try syntaxError() }
     let b = values.removeLast()
     let a = values.removeLast()
     try values.append(apply(op, a, b))
@@ -224,7 +224,7 @@ enum Token {
         case .op(let c) where c == UInt8(ascii: "("):
           pending.append(.open)
         default:
-          syntaxError()
+          try syntaxError()
         }
         continue
       }
@@ -240,16 +240,16 @@ enum Token {
       switch token {
       case .op(let c) where c == UInt8(ascii: ")"):
         try reduceToParenthesis()
-        guard case .open? = pending.last else { syntaxError() }
+        guard case .open? = pending.last else { try syntaxError() }
         pending.removeLast()
       case .end:
         try reduceToParenthesis()
-        if !pending.isEmpty { syntaxError() }
+        if !pending.isEmpty { try syntaxError() }
         return values[0]
       default:
         // something that cannot follow a value
         try reduceToParenthesis()
-        syntaxError()
+        try syntaxError()
       }
     }
   }
@@ -271,7 +271,7 @@ enum Token {
     case .times: return try opTimes(a, b)
     case .div: return try opDiv(a, b)
     case .rem: return try opRem(a, b)
-    case .colon: return opColon(a, b)
+    case .colon: return try opColon(a, b)
     }
   }
 
@@ -310,7 +310,7 @@ enum Token {
     try b.assertToInteger()
     let (r, overflow) = a.i.addingReportingOverflow(b.i)
     // the sum of two positive numbers must be positive, the sum of two negative numbers must be negative
-    if overflow { errx(ERR_EXIT, "overflow") }
+    if overflow { throw CmdErr(ERR_EXIT, "overflow") }
     return Val(integer: r)
   }
 
@@ -318,7 +318,7 @@ enum Token {
     try a.assertToInteger()
     try b.assertToInteger()
     let (r, overflow) = a.i.subtractingReportingOverflow(b.i)
-    if overflow { errx(ERR_EXIT, "overflow") }
+    if overflow { throw CmdErr(ERR_EXIT, "overflow") }
     return Val(integer: r)
   }
 
@@ -326,17 +326,17 @@ enum Token {
     try a.assertToInteger()
     try b.assertToInteger()
     let (r, overflow) = a.i.multipliedReportingOverflow(by: b.i)
-    if overflow { errx(ERR_EXIT, "overflow") }
+    if overflow { throw CmdErr(ERR_EXIT, "overflow") }
     return Val(integer: r)
   }
 
-  func assertDiv(_ a: Int, _ b: Int) {
+  func assertDiv(_ a: Int, _ b: Int) throws(CmdErr) {
     if b == 0 {
-      errx(ERR_EXIT, "division by zero")
+      throw CmdErr(ERR_EXIT, "division by zero")
     }
     /* only INTMAX_MIN / -1 causes overflow */
     if a == Int.min && b == -1 {
-      errx(ERR_EXIT, "overflow")
+      throw CmdErr(ERR_EXIT, "overflow")
     }
   }
 
@@ -344,7 +344,7 @@ enum Token {
     try a.assertToInteger()
     try b.assertToInteger()
     /* assert based on operands only, not on result */
-    assertDiv(a.i, b.i)
+    try assertDiv(a.i, b.i)
     return Val(integer: a.i / b.i)
   }
 
@@ -352,12 +352,12 @@ enum Token {
     try a.assertToInteger()
     try b.assertToInteger()
     /* pass a=1 to only check for div by zero */
-    assertDiv(1, b.i)
+    try assertDiv(1, b.i)
     return Val(integer: b.i == -1 ? 0 : a.i % b.i)
   }
 
   /// The match of a pattern at the start of a string: what is matched by the first group, or else how much was matched.
-  func opColon(_ a: Val, _ b: Val) -> Val {
+  func opColon(_ a: Val, _ b: Val) throws(CmdErr) -> Val {
     /* coerce both arguments to strings */
     a.toString()
     b.toString()
@@ -367,7 +367,7 @@ enum Token {
     do {
       regex = try BasicRegex(String(decoding: cstring(b.s), as: UTF8.self))
     } catch {
-      errx(ERR_EXIT, error.message)
+      throw CmdErr(ERR_EXIT, error.message)
     }
 
     /* compare string against pattern */
@@ -396,7 +396,7 @@ enum Token {
     do {
       regex = try POSIXRegex(cstring(b.s))
     } catch {
-      errx(ERR_EXIT, error.message)
+      throw CmdErr(ERR_EXIT, error.message)
     }
 
     let subject = cstring(a.s)

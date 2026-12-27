@@ -194,8 +194,8 @@ var exitstatus : Int32 = 0
       ftsoptions.insert(.NOCHDIR)
     }
     
-    let ch = await find_execute(plan: find_formplan( &opts.args ), paths: p)
-    flushOut()
+    let ch = try await find_execute(plan: find_formplan( &opts.args ), paths: p)
+    try flushOut()
     if ch != 0 {
       throw CmdErr(Int(ch))
     }
@@ -206,25 +206,25 @@ var exitstatus : Int32 = 0
   var out = FileStream(FileDescriptor.standardOutput)
 
   /// Writes `text` and `terminator` to standard output.
-  func emit(_ text: String, terminator: String = "\n") {
+  func emit(_ text: String, terminator: String = "\n") throws(CmdErr) {
     do {
       try out.write(Array(text.utf8) + Array(terminator.utf8))
     } catch {
-      outputFailed(error)
+      try outputFailed(error)
     }
   }
 
   /// Writes out whatever is waiting in the buffer for standard output.
-  func flushOut() {
+  func flushOut() throws(CmdErr) {
     do {
       try out.flush()
     } catch {
-      outputFailed(error)
+      try outputFailed(error)
     }
   }
 
-  private func outputFailed(_ error: POSIXErrno) -> Never {
-    errx(1, "stdout: \(POSIXErrno(error.code).description)")
+  private func outputFailed(_ error: POSIXErrno) throws(CmdErr) -> Never {
+    throw CmdErr(1, "stdout: \(POSIXErrno(error.code).description)")
   }
 
   var usage = """

@@ -96,8 +96,8 @@ struct PLAN {
     self.flags = option.flags
   }
 
-  func execute(_ b : inout FTSEntry) async -> Bool {
-    return await option.execute?(self, &b) ?? false
+  func execute(_ b : inout FTSEntry) async throws(CmdErr) -> Bool {
+    return try await option.execute?(self, &b) ?? false
   }
   
   var name : String { option.name }
@@ -196,12 +196,12 @@ extension find {
    *  process the command line and create a "plan" corresponding to the
    *  command arguments.
    */
-  func find_formplan(_ argv : inout ArraySlice<String>) -> [PLAN] {
+  func find_formplan(_ argv : inout ArraySlice<String>) throws(CmdErr) -> [PLAN] {
     var plan = ArraySlice<PLAN>()
     var new: PLAN
     
     while !argv.isEmpty {
-      if let node = find_create(&argv) {
+      if let node = try find_create(&argv) {
         plan.append(node)
       }
     }
@@ -215,17 +215,17 @@ extension find {
       var argv1: ArraySlice<String> = []
       if let pr = optionsx["-print"] {
         if !plan.isEmpty, let open = optionsx["("], let close = optionsx[")"] {
-          plan.insert(open.create(open, &argv1), at: plan.startIndex)
-          plan.append(close.create(close, &argv1))
+          try plan.insert(open.create(open, &argv1), at: plan.startIndex)
+          try plan.append(close.create(close, &argv1))
         }
-        new = pr.create(pr, &argv1)
+        new = try pr.create(pr, &argv1)
         plan.append(new)
       }
     }
     
-    var planx = paren_squish(plan)
-    planx = not_squish(planx)
-    planx = or_squish(planx)
+    var planx = try paren_squish(plan)
+    planx = try not_squish(planx)
+    planx = try or_squish(planx)
     return planx
   }
   
@@ -245,7 +245,7 @@ extension find {
    *  take a search plan and an array of search paths and executes the plan
    *  over all FTSENT's returned for the given search paths.
    */
-  func find_execute(plan: [PLAN], paths: [String]) async -> Int32 {
+  func find_execute(plan: [PLAN], paths: [String]) async throws(CmdErr) -> Int32 {
     var myPaths: [String] = []
     var nonSearchableDirFound : Int32 = 0
 
@@ -276,7 +276,7 @@ extension find {
     }
     
     guard let tree = try? FTSWalker(path: myPaths, options: ftsoptions, sort: options.issort != 0 ? find_compare : nil) else {
-      err(1, "ftsopen")
+      throw CmdErr(1, errno: POSIXErrno(reason: "ftsopen"))
     }
     
     exitstatus = nonSearchableDirFound
@@ -301,7 +301,7 @@ extension find {
         }
         fallthrough
         case .ERR:
-        flushOut()
+        try flushOut()
           warnx("\(entryz.path): \(entryz.errno.localizedDescription)")
         exitstatus = 1
         continue
@@ -315,7 +315,7 @@ extension find {
       }
       
       if (options.isxargs != 0) && entryz.path.contains(where: { " \t\n\\'\"".contains($0) }) {
-        flushOut()
+        try flushOut()
         warnx("\(entryz.path): illegal path")
         exitstatus = 1
         continue
@@ -326,13 +326,13 @@ extension find {
       }
       
       for p in plan {
-        let j = await p.execute(&entryz)
+        let j = try await p.execute(&entryz)
         if j == false {
           break
         }
       }
     }
-    await finish_execplus()
+    try await finish_execplus()
     
     return exitstatus
   }

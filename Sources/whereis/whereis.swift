@@ -162,7 +162,7 @@ func shellOutput(_ command: String) async -> (lines: [[UInt8]], code: Int32)? {
   }
 
   /// Provide defaults for all options and directory lists.
-  func defaults(_ opts : inout CommandOptions) async {
+  func defaults(_ opts : inout CommandOptions) async throws(CmdErr) {
     /* default to -bm if none has been specified */
     if !opts.opt_b && !opts.opt_m {
       opts.opt_b = true
@@ -176,7 +176,7 @@ func shellOutput(_ command: String) async -> (lines: [[UInt8]], code: Int32)? {
       do {
         standard = try standardPath()
       } catch {
-        err(1, "sysctl: user_cs_path")
+        throw CmdErr(1, errno: error)
       }
 
       var dirs = [String]()
@@ -191,10 +191,10 @@ func shellOutput(_ command: String) async -> (lines: [[UInt8]], code: Int32)? {
     /* -m defaults to $(manpath) */
     if opts.mandirs == nil {
       guard let manpath = await shellOutput(MANPATHCMD) else {
-        err(EX_OSERR_STATUS, "cannot execute manpath command")
+        throw CmdErr(EX_OSERR_STATUS, "cannot execute manpath command")
       }
       guard let first = manpath.lines.first, manpath.code == 0 else {
-        err(EX_OSERR_STATUS, "error processing manpath results")
+        throw CmdErr(EX_OSERR_STATUS, "error processing manpath results")
       }
       let text = String(decoding: first.prefix { $0 != 0 }, as: UTF8.self)
       var dirs = [String]()
@@ -213,7 +213,7 @@ func shellOutput(_ command: String) async -> (lines: [[UInt8]], code: Int32)? {
   func runCommand() async throws(CmdErr) {
     var opts = options!
 
-    await defaults(&opts)
+    try await defaults(&opts)
 
     if opts.mandirs == nil {
       opts.opt_m = false
@@ -222,7 +222,7 @@ func shellOutput(_ command: String) async -> (lines: [[UInt8]], code: Int32)? {
       opts.opt_b = false
     }
     if !opts.opt_m && !opts.opt_b {
-      errx(EX_DATAERR_STATUS, "no directories to search")
+      throw CmdErr(EX_DATAERR_STATUS, "no directories to search")
     }
 
     var re: POSIXRegex? = nil
@@ -231,7 +231,7 @@ func shellOutput(_ command: String) async -> (lines: [[UInt8]], code: Int32)? {
       do {
         re = try POSIXRegex(Array(MANWHEREISMATCH.utf8), extended: true)
       } catch {
-        errx(EX_UNAVAILABLE_STATUS, "regcomp(\(MANWHEREISMATCH)) failed: \(error.message)")
+        throw CmdErr(EX_UNAVAILABLE_STATUS, "regcomp(\(MANWHEREISMATCH)) failed: \(error.message)")
       }
     }
 

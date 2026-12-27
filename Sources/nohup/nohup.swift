@@ -74,7 +74,7 @@ let EXIT_MISC = 127
     let args = options.args
 
     if FileDescriptor.standardOutput.isTerminal {
-      dofile()
+      try dofile()
     }
     if FileDescriptor.standardError.isTerminal {
       do {
@@ -93,7 +93,7 @@ let EXIT_MISC = 127
   }
 
   /// Sends standard output to nohup.out in the current directory, or else in the home directory.
-  func dofile() {
+  func dofile() throws(CmdErr) {
     func openOutput(_ path: String) -> FileDescriptor? {
       try? FileDescriptor.open(FilePath(path), .readWrite, options: [.create],
                                permissions: FilePermissions(rawValue: 0o600))
@@ -103,12 +103,12 @@ let EXIT_MISC = 127
     var output = openOutput(path)
     if output == nil {
       guard let home = Environment["HOME"], !home.isEmpty else {
-        errx(EXIT_MISC, "can't open a nohup.out file")
+        throw CmdErr(EXIT_MISC, "can't open a nohup.out file")
       }
       path = "\(home)/\(FILENAME)"
       output = openOutput(path)
       if output == nil || path.utf8.count >= MAXPATHLEN {
-        errx(EXIT_MISC, "can't open a nohup.out file")
+        throw CmdErr(EXIT_MISC, "can't open a nohup.out file")
       }
     }
     guard let output else { return }
@@ -117,8 +117,8 @@ let EXIT_MISC = 127
     do {
       _ = try output.duplicate(as: .standardOutput)
     } catch {
-      warnc((error as? Errno) ?? Errno.badFileDescriptor, "")
-      exit(EXIT_MISC)
+      let m = POSIXErrno((error as? Errno) ?? Errno.badFileDescriptor).localizedDescription
+      throw CmdErr(EXIT_MISC, m)
     }
 
     var se = FileDescriptor.standardError

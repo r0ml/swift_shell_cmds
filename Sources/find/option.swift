@@ -38,10 +38,10 @@
 
 import CMigration
 
-typealias creat_f = (_ a : OPTION, _ b :inout ArraySlice<String>) -> PLAN
+typealias creat_f = (_ a : OPTION, _ b :inout ArraySlice<String>) throws(CmdErr) -> PLAN
 
 // the 'inout' is only required for 'f_prune' which needs to use .setAction -- which is mutating
-typealias exec_f = ( _ a : PLAN, _ b : inout FTSEntry ) async -> Bool
+typealias exec_f = ( _ a : PLAN, _ b : inout FTSEntry ) async throws(CmdErr) -> Bool
 
 
 struct OPTION {
@@ -241,10 +241,10 @@ extension find {
   /// TODO:
   /// add create/process function pointers to node, so we can skip
   /// this switch stuff.
-  func find_create(_ argv: inout ArraySlice<String>) -> PLAN? {
+  func find_create(_ argv: inout ArraySlice<String>) throws(CmdErr) -> PLAN? {
     
     guard let name = argv.first, let p = optionsx[name] else {
-      errx(1, "\(argv.first ?? ""): unknown primary or operator")
+      throw CmdErr(1, "\(argv.first ?? ""): unknown primary or operator")
     }
     argv.removeFirst()
     
@@ -253,7 +253,7 @@ extension find {
       return nil
     }
     
-    let newPlan = p.create(p, &argv)
+    let newPlan = try p.create(p, &argv)
     return newPlan
   }
 }

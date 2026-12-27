@@ -78,13 +78,13 @@ import CMigration
       if let arg = args.first {
         // only a string that starts with a digit is a signal number (or exit status)
         guard let c = arg.utf8.first, isASCIIDigit(c) else { throw CmdErr(2) }
-        guard let x = parseDecimal(arg) else { errx(2, "illegal signal number: \(arg)") }
+        guard let x = parseDecimal(arg) else { throw CmdErr(2, "illegal signal number: \(arg)") }
         numsig = Int32(truncatingIfNeeded: x)
         if numsig >= 128 {
           numsig -= 128
         }
         if numsig <= 0 || numsig >= sys_nsig {
-          nosig(arg)
+          try nosig(arg)
         }
         opts.action = .listOne(numsig)
       } else {
@@ -101,7 +101,7 @@ import CMigration
       if name != "0" {
         numsig = signame_to_signum(name)
         if numsig < 0 {
-          nosig(name)
+          try nosig(name)
         }
       } else {
         numsig = 0
@@ -112,17 +112,17 @@ import CMigration
       if let c = jj.utf8.first, isASCIIAlpha(c) {
         numsig = signame_to_signum(jj)
         if numsig < 0 {
-          nosig(jj)
+          try nosig(jj)
         }
       } else if let c = jj.utf8.first, isASCIIDigit(c) {
-        guard let x = parseDecimal(jj) else { errx(2, "illegal signal number: \(jj)") }
+        guard let x = parseDecimal(jj) else { throw CmdErr(2, "illegal signal number: \(jj)") }
         // the system truncates the long to an int
         numsig = Int32(truncatingIfNeeded: x)
         if numsig < 0 {
-          nosig(jj)
+          try nosig(jj)
         }
       } else {
-        nosig(jj)
+        try nosig(jj)
       }
       args.removeFirst()
     }
@@ -142,14 +142,14 @@ import CMigration
   func runCommand() throws(CmdErr) {
     switch options.action {
     case .listAll:
-      printsignals(FileDescriptor.standardOutput)
+      print(printsignals())
     case .listOne(let numsig):
       print_signum(numsig)
     case .send(let numsig, let pids):
       var errors = 0
       for arg in pids {
         // a bad operand ends the run at once, after the earlier ones were signalled
-        guard let pid = parsePid(arg) else { errx(2, "illegal process id: \(arg)") }
+        guard let pid = parsePid(arg) else { throw CmdErr(2, "illegal process id: \(arg)") }
         do {
           try Signal(numsig).send(to: pid)
         } catch {
@@ -190,15 +190,12 @@ import CMigration
     return -1
   }
 
-  func nosig(_ s : String) -> Never {
-    warnx("unknown signal \(s); valid signals:")
-    printsignals(FileDescriptor.standardError)
-    exit(2)
+  func nosig(_ s : String) throws(CmdErr) -> Never {
+    throw CmdErr(2, "unknown signal \(s); valid signals:\n" + printsignals() )
   }
 
   /// Writes the signal names, starting a new line once the current one is longer than 70 characters.
-  func printsignals(_ fpx : FileDescriptor) {
-    var fp = fpx
+  func printsignals() -> String {
     var line = ""
     var width = 0
     for n in 1..<Int(sys_nsig) {
@@ -215,6 +212,6 @@ import CMigration
         width += 1
       }
     }
-    print(line, to: &fp)
+    return line
   }
 }

@@ -260,18 +260,17 @@ import CMigration
   /// e_atof - convert an ASCII string to a double
   ///  exit if string is not a valid double, or if converted value would
   ///  cause overflow or underflow
-  func e_atof(_ num: String) -> Double {
+  func e_atof(_ num: String) throws(CmdErr) -> Double {
     let text = Array(num.utf8)
     let scan = scanFloating(text)
     var dbl = scan.value
 
     if scan.outOfRange {
       /* under or overflow */
-      warnc(Errno.outOfRange, num)
-      exit(2)
+      throw CmdErr(2, errno: POSIXErrno(Errno.outOfRange, reason: num))
     } else if scan.consumed < text.count {
       /* "junk" left in number */
-      errx(2, "invalid floating point argument: \(num)")
+      throw CmdErr(2, "invalid floating point argument: \(num)")
     }
 
     /* zero shall have no sign */
@@ -418,19 +417,19 @@ import CMigration
     let opts = options!
     let args = opts.args
 
-    let last = e_atof(args[args.count - 1])
+    let last = try e_atof(args[args.count - 1])
     var first = 1.0
     var incr = 0.0
 
     if args.count > 1 {
-      first = e_atof(args[0])
+      first = try e_atof(args[0])
     }
 
     if args.count > 2 {
-      incr = e_atof(args[1])
+      incr = try e_atof(args[1])
       /* Plan 9/GNU don't do zero */
       if incr == 0.0 {
-        errx(1, "zero \(first < last ? "in" : "de")crement")
+        throw CmdErr(1, "zero \(first < last ? "in" : "de")crement")
       }
     }
 
@@ -440,21 +439,21 @@ import CMigration
     }
 
     if incr <= 0.0 && first < last {
-      errx(1, "needs positive increment")
+      throw CmdErr(1, "needs positive increment")
     }
 
     if incr >= 0.0 && first > last {
-      errx(1, "needs negative decrement")
+      throw CmdErr(1, "needs negative decrement")
     }
 
     var fmt: [UInt8]
     if let f = opts.format {
       if !valid_format(f) {
-        errx(1, "invalid format string: `\(opts.formatText)'")
+        throw CmdErr(1, "invalid format string: `\(opts.formatText)'")
       }
       fmt = unescape(f)
       if !valid_format(fmt) {
-        errx(1, "invalid format string")
+        throw CmdErr(1, "invalid format string")
       }
     } else {
       fmt = generate_format(first, incr, last, opts.equalize, opts.pad)

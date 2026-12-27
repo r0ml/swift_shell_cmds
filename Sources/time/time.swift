@@ -150,11 +150,11 @@ struct TimeFormat: Sendable {
   // MARK: output
 
   /// Return the frequency of the kernel's statistics clock.
-  func getstathz() -> Int {
+  func getstathz() throws(CmdErr) -> Int {
     var clockrate = clockinfo()
     var size = MemoryLayout<clockinfo>.size
     if sysctlbyname("kern.clockrate", &clockrate, &size, nil, 0) == -1 {
-      err(1, "sysctl kern.clockrate")
+      throw CmdErr(1, errno: POSIXErrno(reason: "sysctl kern.clockrate"))
     }
     return Int(clockrate.stathz)
   }
@@ -265,7 +265,7 @@ struct TimeFormat: Sendable {
     let exitonsig = (status & 0x7f) != 0 && (status & 0x7f) != 0x7f ? status & 0x7f : 0
     format.showtime(out, after - before, ru)
     if o.lflag {
-      let hz = getstathz()
+      let hz = try getstathz()
       var ticks = UInt(truncatingIfNeeded: hz * (Int(ru.ru_utime.tv_sec) + Int(ru.ru_stime.tv_sec)) +
                        hz * (Int(ru.ru_utime.tv_usec) + Int(ru.ru_stime.tv_usec)) / 1000000)
 

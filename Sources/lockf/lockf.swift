@@ -95,7 +95,7 @@ func cleanup() {
       case "t":
         // a whole decimal number that isn't negative
         guard let seconds = parseSignedDecimal(optarg), seconds >= 0 else {
-          errx(ExitStatus.usage, "invalid timeout \"\(optarg)\"")
+          throw CmdErr(ExitStatus.usage, "invalid timeout \"\(optarg)\"")
         }
         opts.waitsec = seconds
       case "w":
@@ -133,7 +133,7 @@ func cleanup() {
     var opts = options!
 
     if opts.args.count == 1 {
-      await lockDescriptor(opts)
+      try await lockDescriptor(opts)
       return
     }
 
@@ -142,27 +142,27 @@ func cleanup() {
     let deadline = opts.waitsec > 0 ? ContinuousClock.now + .seconds(opts.waitsec) : nil
     lockState.withLock { $0.name = name }
 
-    var fd = acquire_lock(name, opts, wait: false)
+    var fd = try acquire_lock(name, opts, wait: false)
     while fd == nil && opts.waitsec != 0 {
       if let deadline {
         // with a time limit, keep trying until it is up
         if ContinuousClock.now >= deadline { break }
         try? await Task.sleep(for: .milliseconds(10))
-        fd = acquire_lock(name, opts, wait: false)
+        fd = try acquire_lock(name, opts, wait: false)
       } else if keep {
-        fd = acquire_lock(name, opts, wait: true)
+        fd = try acquire_lock(name, opts, wait: true)
       } else {
-        wait_for_lock(name)
-        fd = acquire_lock(name, opts, wait: false)
+        try wait_for_lock(name)
+        fd = try acquire_lock(name, opts, wait: false)
       }
     }
 
     guard let fd else {
       lockState.withLock { $0.name = nil }
       if opts.silent {
-        exit(ExitStatus.tempFail)
+        throw CmdErr(ExitStatus.tempFail, "")
       }
-      errx(ExitStatus.tempFail, "\(name): already locked")
+      throw CmdErr(ExitStatus.tempFail, "\(name): already locked")
     }
     lockState.withLock { $0.descriptor = fd.rawValue }
     // whatever way this ends, the lock file is removed (or unlocked) on the way out
@@ -182,7 +182,7 @@ func cleanup() {
 
   /// With a single operand, lock the file descriptor of that number and leave it locked: the lock belongs to the
   /// open file, so whoever else has the descriptor open keeps it after lockf exits.
-  func lockDescriptor(_ opts: CommandOptions) async {
+  func lockDescriptor(_ opts: CommandOptions) async throws(CmdErr) {
     let arg = opts.args[0]
     let fd = Int32(truncatingIfNeeded: parseSignedDecimal(arg) ?? -1)
     let deadline = opts.waitsec > 0 ? ContinuousClock.now + .seconds(opts.waitsec) : nil
@@ -194,8 +194,7 @@ func cleanup() {
       do {
         locked = try FileDescriptor(rawValue: fd).lock(wait: wait)
       } catch {
-        warnc(Errno(rawValue: error.code), "cannot lock fd \(fd)")
-        exit(ExitStatus.cantCreate)
+        throw CmdErr(ExitStatus.cantCreate, errno: POSIXErrno(error.code, reason: "cannot lock fd \(fd)"))
       }
       if !locked {
         guard let deadline, ContinuousClock.now < deadline else { break }
@@ -205,15 +204,15 @@ func cleanup() {
 
     if !locked {
       if opts.silent {
-        exit(ExitStatus.tempFail)
+        throw CmdErr(ExitStatus.tempFail, "")
       }
-      errx(ExitStatus.tempFail, "\(arg): already locked")
+      throw CmdErr(ExitStatus.tempFail, "\(arg): already locked")
     }
   }
 
   /// Opens the lock file, which locks it.  Returns nil if it is locked by someone else (when `wait` is false,
   /// that is at once; otherwise the open waits until the lock is free).
-  func acquire_lock(_ name: String, _ opts: CommandOptions, wait: Bool) -> FileDescriptor? {
+  func acquire_lock(_ name: String, _ opts: CommandOptions, wait: Bool) throws(CmdErr) -> FileDescriptor? {
     var flags: FileDescriptor.OpenOptions = [.exclusiveLock]
     if opts.create { flags.insert(.create) }
     if !wait { flags.insert(.nonBlocking) }
@@ -224,28 +223,25 @@ func cleanup() {
       if error == .resourceTemporarilyUnavailable || error == .interrupted {
         return nil
       } else if error == .noSuchFileOrDirectory && !opts.create {
-        warnc(error, name)
-        exit(ExitStatus.unavailable)
+        throw CmdErr(ExitStatus.unavailable, errno: POSIXErrno(error, reason: name))
       }
-      warnc(error, "cannot open \(name)")
-      exit(ExitStatus.cantCreate)
+      throw CmdErr(ExitStatus.cantCreate, errno: POSIXErrno(error, reason: "cannot open \(name)"))
     } catch {
-      errx(ExitStatus.cantCreate, "cannot open \(name): \(error)")
+      throw CmdErr(ExitStatus.cantCreate, "cannot open \(name): \(error)")
     }
   }
 
   /// Waits until the lock is free, without taking it.
-  func wait_for_lock(_ name: String) {
+  func wait_for_lock(_ name: String) throws(CmdErr) {
     do {
       try FileDescriptor.open(FilePath(name), .readOnly, options: [.exclusiveLock]).close()
     } catch let error as Errno {
       if error == .noSuchFileOrDirectory || error == .interrupted {
         return
       }
-      warnc(error, "cannot open \(name)")
-      exit(ExitStatus.cantCreate)
+      throw CmdErr(ExitStatus.cantCreate, errno: POSIXErrno(error, reason: "cannot open \(name)"))
     } catch {
-      errx(ExitStatus.cantCreate, "cannot open \(name): \(error)")
+      throw CmdErr(ExitStatus.cantCreate, "cannot open \(name): \(error)")
     }
   }
 

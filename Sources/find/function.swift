@@ -64,7 +64,7 @@ extension find {
    * find_parsenum --
    *  Parse a string of the form [+-]# and return the value.
    */
-  func find_parsenum(plan: inout PLAN, option: String, vp: String, endch: inout Character?, trailingOK: Bool = false) -> Int {
+  func find_parsenum(plan: inout PLAN, option: String, vp: String, endch: inout Character?, trailingOK: Bool = false) throws(CmdErr) -> Int {
     var str: String
     
     str = vp
@@ -82,7 +82,7 @@ extension find {
     
     let vv = str.prefixMatch(of: /[0-9]+/)
     guard let vv else {
-      errx(1, "\(option): \(vp): illegal numeric value")
+      throw CmdErr(1, "\(option): \(vp): illegal numeric value")
     }
     // like strtoq(3), saturate rather than fail on overflow
     let value = Int(vv.output) ?? Int.max
@@ -90,7 +90,7 @@ extension find {
     
     endch = str.first
     if !trailingOK && !str.isEmpty {
-      errx(1, "\(option): \(vp): illegal trailing character")
+      throw CmdErr(1, "\(option): \(vp): illegal trailing character")
     }
     return value
   }
@@ -99,7 +99,7 @@ extension find {
    * find_parsetime --
    *  Parse a string of the form [+-]([0-9]+[smhdw]?)+ and return the value.
    */
-  func find_parsetime(plan: inout PLAN, option: String, vp: String) -> Int64 {
+  func find_parsetime(plan: inout PLAN, option: String, vp: String) throws(CmdErr) -> Int64 {
     
     var str = Substring(vp)
     switch str.first {
@@ -117,12 +117,12 @@ extension find {
     var secs: Int64 = 0
     // var value: Int64 = 0
     if str.isEmpty {
-      errx(1, "\(option): \(vp): illegal time value")
+      throw CmdErr(1, "\(option): \(vp): illegal time value")
     }
     while !str.isEmpty {
       let vv = str.prefixMatch(of: /[0-9]+/)
       if vv == nil || vv!.range.isEmpty {
-        errx(1, "\(option): \(vp): illegal time value")
+        throw CmdErr(1, "\(option): \(vp): illegal time value")
       }
       let value = Int64(vv!.output)!
       str.removeSubrange(vv!.range)
@@ -131,7 +131,7 @@ extension find {
         if first {
           return value
         } else {
-          errx(1, "\(option): \(vp): missing trailing unit")
+          throw CmdErr(1, "\(option): \(vp): missing trailing unit")
         }
       }
       first = false
@@ -149,7 +149,7 @@ extension find {
       case "w":
         secs += value * 604800
       default:
-        errx(1, "\(option): \(vp): bad unit '\(unit)'")
+        throw CmdErr(1, "\(option): \(vp): bad unit '\(unit)'")
       }
       str.removeFirst()
     }
@@ -162,9 +162,9 @@ extension find {
    *  Check that another argument still exists, return a pointer to it,
    *  and increment the argument vector pointer.
    */
-  func nextarg(option: OPTION, argvp: inout ArraySlice<String>) -> String {
+  func nextarg(option: OPTION, argvp: inout ArraySlice<String>) throws(CmdErr) -> String {
     guard let arg = argvp.first else {
-      errx(1, "\(option.name): requires additional arguments")
+      throw CmdErr(1, "\(option.name): requires additional arguments")
     }
     argvp.removeFirst()
     return arg
@@ -185,14 +185,14 @@ extension find {
     fatalError("badly formed plan")
   }
   
-  func c_Xmin(_ option: OPTION, _ argvp: inout ArraySlice<String>) -> PLAN {
-    let nmins = nextarg(option: option, argvp: &argvp)
+  func c_Xmin(_ option: OPTION, _ argvp: inout ArraySlice<String>) throws(CmdErr) -> PLAN {
+    let nmins = try nextarg(option: option, argvp: &argvp)
     ftsoptions.remove(.NOSTAT)
     var new = PLAN(option)
     var endch : Character?
     
     var td = DateTime()
-    td.secs = find_parsenum(plan: &new, option: option.name, vp: nmins, endch: &endch)
+    td.secs = try find_parsenum(plan: &new, option: option.name, vp: nmins, endch: &endch)
     td.nanosecs = 0
     new.p_un = .t_data(td)
     if (new.flags & F_ELG_MASK) == F_LESSTHAN {
@@ -225,12 +225,12 @@ extension find {
     fatalError("badly formed plan")
   }
   
-  func c_Xtime(_ option: OPTION, _ argvp: inout ArraySlice<String>) -> PLAN {
-    let value = nextarg(option: option, argvp: &argvp)
+  func c_Xtime(_ option: OPTION, _ argvp: inout ArraySlice<String>) throws(CmdErr) -> PLAN {
+    let value = try nextarg(option: option, argvp: &argvp)
     ftsoptions.remove(.NOSTAT)
     var new = PLAN(option)
     var td = DateTime()
-    td.secs = Int(find_parsetime(plan: &new, option: option.name, vp: value))
+    td.secs = try Int(find_parsetime(plan: &new, option: option.name, vp: value))
     td.nanosecs = 0
     new.p_un = .t_data(td)
     if !(new.flags & F_EXACTTIME != 0) && !unix2003_compat {
@@ -240,18 +240,18 @@ extension find {
     return new
   }
   
-  func c_mXXdepth(_ option: OPTION, _ argvp: inout ArraySlice<String>) -> PLAN {
-    let dstr = nextarg(option: option, argvp: &argvp)
+  func c_mXXdepth(_ option: OPTION, _ argvp: inout ArraySlice<String>) throws(CmdErr) -> PLAN {
+    let dstr = try nextarg(option: option, argvp: &argvp)
     if dstr.first == "-" {
-      errx(1, "\(option.name): \(dstr): value must be positive")
+      throw CmdErr(1, "\(option.name): \(dstr): value must be positive")
     }
     
     var new = PLAN(option)
     var endch : Character?
     if option.flags & F_MAXDEPTH != 0 {
-      maxdepth = Int32(find_parsenum(plan: &new, option: option.name, vp: dstr, endch: &endch))
+      maxdepth = try Int32(find_parsenum(plan: &new, option: option.name, vp: dstr, endch: &endch))
     } else {
-      mindepth = Int32(find_parsenum(plan: &new, option: option.name, vp: dstr, endch: &endch))
+      mindepth = try Int32(find_parsenum(plan: &new, option: option.name, vp: dstr, endch: &endch))
     }
     return new
   }
@@ -282,7 +282,7 @@ extension find {
   }
 #endif
   
-  func f_delete(_ plan: PLAN, _ entry: inout FTSEntry) -> Bool {
+  func f_delete(_ plan: PLAN, _ entry: inout FTSEntry) throws(CmdErr) -> Bool {
 
     let accpath = entry.accpath
     
@@ -291,20 +291,20 @@ extension find {
     }
     
     if isdepth == 0 || ftsoptions.contains(.NOSTAT) {
-      flushOut()
-      errx(1, "-delete: insecure options got turned on")
+      try flushOut()
+      throw CmdErr(1, "-delete: insecure options got turned on")
     }
     
     if !ftsoptions.contains(.PHYSICAL) || ftsoptions.contains(.LOGICAL) {
-      flushOut()
-      errx(1, "-delete: forbidden when symlinks are followed")
+      try flushOut()
+      throw CmdErr(1, "-delete: forbidden when symlinks are followed")
     }
     
     if entry.level > CMigration.FTS_ROOTLEVEL {
       let accpath = entry.accpath
       if accpath.contains("/") {
-        flushOut()
-        errx(1, "-delete: \(accpath): relative path potentially not safe")
+        try flushOut()
+        throw CmdErr(1, "-delete: \(accpath): relative path potentially not safe")
       }
     }
     
@@ -325,7 +325,7 @@ extension find {
         try FilePath(entry.accpath).removeDirectory()
       } catch {
         if error.code != Errno.directoryNotEmpty.rawValue {
-          flushOut()
+          try flushOut()
           warnc(error, "-delete: rmdir(\(fts_path))")
         }
       }
@@ -333,7 +333,7 @@ extension find {
       do {
         try FilePath(entry.accpath).removeFile()
       } catch {
-        flushOut()
+        try flushOut()
         warnc(error, "-delete: unlink(\(fts_path))")
       }
     }
@@ -341,13 +341,13 @@ extension find {
     return true
   }
   
-  func c_delete(_ option: OPTION, _ argvp: inout ArraySlice<String>) -> PLAN {
+  func c_delete(_ option: OPTION, _ argvp: inout ArraySlice<String>) throws(CmdErr) -> PLAN {
     ftsoptions.remove(.NOSTAT)
     isoutput = 1
     isdepth = 1
     
     if ftsoptions.contains(.NOCHDIR) {
-      errx( 1, "-delete: forbidden when the current directory cannot be opened")
+      throw CmdErr( 1, "-delete: forbidden when the current directory cannot be opened")
     }
     
     return PLAN(option)
@@ -357,17 +357,17 @@ extension find {
     return true
   }
   
-  func f_depth(_ plan: PLAN, _ entry: inout FTSEntry) -> Bool {
+  func f_depth(_ plan: PLAN, _ entry: inout FTSEntry) throws(CmdErr) -> Bool {
     if (plan.flags & F_DEPTH) != 0 {
       if case let .d_data(dd) = plan.p_un {
         return COMPARE(entry.level, Int(dd), plan)
       }
-      fatalError("badly formed plan")
+      throw CmdErr(1, "badly formed plan")
     }
     return true
   }
   
-  func c_depth(_ option: OPTION, _ argvp: inout ArraySlice<String>) -> PLAN {
+  func c_depth(_ option: OPTION, _ argvp: inout ArraySlice<String>) throws(CmdErr) -> PLAN {
     var new = PLAN(option)
     //  let str = argvp.first
     
@@ -381,9 +381,9 @@ extension find {
     }
     
     if (new.flags & F_DEPTH) != 0 {
-      let ndepth = nextarg(option: option, argvp: &argvp)
+      let ndepth = try nextarg(option: option, argvp: &argvp)
       var endch : Character?
-      new.p_un = .d_data( Int16(find_parsenum(plan: &new, option: option.name, vp: ndepth, endch: &endch) ) )
+      new.p_un = try .d_data( Int16(find_parsenum(plan: &new, option: option.name, vp: ndepth, endch: &endch) ) )
     } else {
       isdepth = 1
     }
@@ -412,7 +412,7 @@ extension find {
   }
   
   
-  func f_exec(_ plan: PLAN, _ entry: inout FTSEntry) async -> Bool {
+  func f_exec(_ plan: PLAN, _ entry: inout FTSEntry) async throws(CmdErr) -> Bool {
     
     if case let .ex_data(epee) = plan.p_un {
       
@@ -435,7 +435,7 @@ extension find {
         epee.e_argv = epee.e_orig.map { brace_subst($0, file) }
       }
       
-      return await do_exec(plan, entry)
+      return try await do_exec(plan, entry)
     }
     fatalError("badly formed plan")
   }
@@ -486,14 +486,14 @@ extension find {
           + "PATH=\(Environment["PATH"] ?? "(unset)") found=\(searchPath(for: command) ?? "(not found)")")
   }
   
-  func do_exec(_ plan : PLAN, _ entry : FTSEntry?) async -> Bool {
+  func do_exec(_ plan : PLAN, _ entry : FTSEntry?) async throws(CmdErr) -> Bool {
     if case let .ex_data(epee) = plan.p_un {
       if (plan.flags & F_NEEDOK) != 0 && !queryuser(epee.e_argv) {
         return false
       }
       
       // the command writes straight to the terminal, so everything printed so far has to be out first
-      flushOut()
+      try flushOut()
       
       // -exec runs in the directory find was started in; -execdir runs in the directory
       // containing the file, which is where fts has already changed to.
@@ -521,11 +521,11 @@ extension find {
   }
 
   
-  func c_exec(_ option: OPTION, _ argvp: inout ArraySlice<String>) -> PLAN {
+  func c_exec(_ option: OPTION, _ argvp: inout ArraySlice<String>) throws(CmdErr) -> PLAN {
     var new: PLAN
     
     if (option.flags & F_EXECDIR) != 0 && ftsoptions.contains(.NOCHDIR) {
-      errx(1, "-execdir: forbidden when the current directory cannot be opened")
+      throw CmdErr(1, "-execdir: forbidden when the current directory cannot be opened")
     }
     
     isoutput = 1
@@ -536,7 +536,7 @@ extension find {
     
     while true {
       if argvp.isEmpty {
-        errx(1, "\(option.name): no terminating \";\" or \"+\"")
+        throw CmdErr(1, "\(option.name): no terminating \";\" or \"+\"")
       }
       let ap = argvp.removeFirst()
       if ap == ";" {
@@ -553,7 +553,7 @@ extension find {
     
     
     if xarg.count == 0 {
-      errx(1, "\(option.name): no command specified")
+      throw CmdErr(1, "\(option.name): no command specified")
     }
     
     //    cnt = ap - argvp?.pointee ?? 0 + 1
@@ -582,7 +582,7 @@ extension find {
 //      ee.e_pnummax = (new.flags & F_EXECDIR) != 0 ? 1 : argmax / 16
 //      argmax -= Int(ee.e_pnummax)
 //      if argmax <= 0 {
-//        errx(1, "no space for arguments")
+//        throw CmdErr(1, "no space for arguments")
 //      }
       //     ee.e_psizemax = Int32(argmax)
 //      ee.e_pbsize = 0
@@ -596,11 +596,11 @@ extension find {
   }
 
   
-  func finish_execplus() async {
+  func finish_execplus() async throws(CmdErr) {
     // the most recently created -exec ... + runs first, like the original
     for p in lastexecplus.reversed() {
       if case let .ex_data(epee) = p.p_un, epee.e_argv.count > epee.e_orig.count {
-        let _ = await do_exec(p, nil)
+        let _ = try await do_exec(p, nil)
       }
     }
   }
@@ -627,8 +627,8 @@ extension find {
     
   }
   
-  func c_flags(_ option: OPTION, _ argvp: inout ArraySlice<String>) -> PLAN {
-    var flags_str = nextarg(option: option, argvp: &argvp)
+  func c_flags(_ option: OPTION, _ argvp: inout ArraySlice<String>) throws(CmdErr) -> PLAN {
+    var flags_str = try nextarg(option: option, argvp: &argvp)
     ftsoptions.remove(.NOSTAT)
     var new = PLAN(option)
     
@@ -641,7 +641,7 @@ extension find {
     }
     
     guard let (setFlags, clearFlags) = strtofflags(flags_str) else {
-      errx(1, "\(option.name): \(flags_str): illegal flags string")
+      throw CmdErr(1, "\(option.name): \(flags_str): illegal flags string")
     }
     
     new.p_un = .fl_flags(setFlags.rawValue, clearFlags.rawValue)
@@ -748,11 +748,11 @@ extension find {
     }
   }
   
-  func c_fstype(_ option: OPTION, _ argvp: inout ArraySlice<String>) -> PLAN {
+  func c_fstype(_ option: OPTION, _ argvp: inout ArraySlice<String>) throws(CmdErr) -> PLAN {
     var fsname: String
     var new: PLAN
     
-    fsname = nextarg(option: option, argvp: &argvp)
+    fsname = try nextarg(option: option, argvp: &argvp)
     ftsoptions.remove(.NOSTAT)
 
     new = PLAN(option)
@@ -790,12 +790,12 @@ extension find {
     
   }
   
-  func c_group(_ option: OPTION, _ argvp: inout ArraySlice<String>) -> PLAN {
+  func c_group(_ option: OPTION, _ argvp: inout ArraySlice<String>) throws(CmdErr) -> PLAN {
     var gname: String
     var new: PLAN
     var gid: UInt32
     
-    gname = nextarg(option: option, argvp: &argvp)
+    gname = try nextarg(option: option, argvp: &argvp)
     ftsoptions.remove(.NOSTAT)
 
     new = PLAN(option)
@@ -809,10 +809,10 @@ extension find {
       // like atoi(3): the leading digits
       gid = UInt32(gname.prefix { $0.isASCII && $0.isNumber }) ?? 0
       if (gid == 0 && !gname.hasPrefix("0") ) {
-        errx(1, "\(option.name): \(gname): no such group")
+        throw CmdErr(1, "\(option.name): \(gname): no such group")
       }
       var endch : Character?
-      gid = UInt32(find_parsenum(plan: &new, option: option.name, vp: cp, endch: &endch))
+      gid = try UInt32(find_parsenum(plan: &new, option: option.name, vp: cp, endch: &endch))
     }
     
     new.p_un = .g_data(GroupID(gid))
@@ -851,16 +851,16 @@ extension find {
     
   }
   
-  func c_inum(_ option: OPTION, _ argvp: inout ArraySlice<String>) -> PLAN {
+  func c_inum(_ option: OPTION, _ argvp: inout ArraySlice<String>) throws(CmdErr) -> PLAN {
     var inum_str: String
     var new: PLAN
     
-    inum_str = nextarg(option: option, argvp: &argvp)
+    inum_str = try nextarg(option: option, argvp: &argvp)
     ftsoptions.remove(.NOSTAT)
 
     new = PLAN(option)
     var endch : Character?
-    new.p_un = .i_data(Inode(.init(find_parsenum(plan: &new, option: option.name, vp: inum_str, endch: &endch))))
+    new.p_un = try .i_data(Inode(.init(find_parsenum(plan: &new, option: option.name, vp: inum_str, endch: &endch))))
     return new
   }
   
@@ -871,11 +871,11 @@ extension find {
    */
   
   /* f_samefile is just f_inum */
-  func c_samefile(_ option: OPTION, _ argvp: inout ArraySlice<String>) -> PLAN {
+  func c_samefile(_ option: OPTION, _ argvp: inout ArraySlice<String>) throws(CmdErr) -> PLAN {
     var fn: String
     var new: PLAN
     
-    fn = nextarg(option: option, argvp: &argvp)
+    fn = try nextarg(option: option, argvp: &argvp)
     ftsoptions.remove(.NOSTAT)
 
     new = PLAN(option)
@@ -888,7 +888,7 @@ extension find {
     do {
       sb = try FilePath(fn).stat(followTargetSymlink: true)
     } catch {
-      errx(1, "\(fn): \(POSIXErrno(error).localizedDescription)")
+      throw CmdErr(1, "\(fn): \(POSIXErrno(error).localizedDescription)")
     }
     new.p_un = .i_data(sb.inode)
     return new
@@ -906,16 +906,16 @@ extension find {
     fatalError("badly formed plan")
   }
   
-  func c_links(_ option: OPTION, _ argvp: inout ArraySlice<String>) -> PLAN {
+  func c_links(_ option: OPTION, _ argvp: inout ArraySlice<String>) throws(CmdErr) -> PLAN {
     var nlinks: String
     var new: PLAN
     
-    nlinks = nextarg(option: option, argvp: &argvp)
+    nlinks = try nextarg(option: option, argvp: &argvp)
     ftsoptions.remove(.NOSTAT)
 
     new = PLAN(option)
     var endch : Character?
-    new.p_un = .l_data(find_parsenum(plan: &new, option: option.name, vp: nlinks, endch: &endch))
+    new.p_un = try .l_data(find_parsenum(plan: &new, option: option.name, vp: nlinks, endch: &endch))
     return new
   }
   
@@ -924,8 +924,8 @@ extension find {
    *
    *  Always true - prints the current entry to stdout in "ls" format.
    */
-  func f_ls(plan: PLAN, entry: inout FTSEntry) -> Bool {
-    self.printlong(name: entry.path, accpath: entry.accpath, sb: entry.statp)
+  func f_ls(plan: PLAN, entry: inout FTSEntry) throws(CmdErr) -> Bool {
+    try self.printlong(name: entry.path, accpath: entry.accpath, sb: entry.statp)
     return true
   }
   
@@ -973,11 +973,11 @@ extension find {
     
   }
   
-  func c_name(_ option: OPTION, _ argvp: inout ArraySlice<String>) -> PLAN {
+  func c_name(_ option: OPTION, _ argvp: inout ArraySlice<String>) throws(CmdErr) -> PLAN {
     var pattern: String
     var new: PLAN
     
-    pattern = nextarg(option: option, argvp: &argvp)
+    pattern = try nextarg(option: option, argvp: &argvp)
     new = PLAN(option)
     new.p_un = .c_data(pattern)
     return new
@@ -1020,11 +1020,11 @@ extension find {
     
   }
   
-  func c_newer(_ option: OPTION, _ argvp: inout ArraySlice<String>) -> PLAN {
+  func c_newer(_ option: OPTION, _ argvp: inout ArraySlice<String>) throws(CmdErr) -> PLAN {
     var fn_or_tspec: String
     var new: PLAN
     
-    fn_or_tspec = nextarg(option: option, argvp: &argvp)
+    fn_or_tspec = try nextarg(option: option, argvp: &argvp)
     ftsoptions.remove(.NOSTAT)
 
     new = PLAN(option)
@@ -1034,7 +1034,7 @@ extension find {
       var td = DateTime()
       td.secs = get_date(fn_or_tspec, now: now)
       if (td.secs == -1) {
-        errx(1, "Can't parse date/time: \(fn_or_tspec)")
+        throw CmdErr(1, "Can't parse date/time: \(fn_or_tspec)")
       }
       /* Use the seconds only in the comparison. */
       td.nanosecs = 999999999
@@ -1047,7 +1047,7 @@ extension find {
       do {
         sb = try FilePath(fn_or_tspec).stat(followTargetSymlink: false)
       } catch {
-        errx(1, "\(fn_or_tspec): \(POSIXErrno(error).localizedDescription)")
+        throw CmdErr(1, "\(fn_or_tspec): \(POSIXErrno(error).localizedDescription)")
       }
       if ((option.flags & F_TIME2_C) != 0) {
         new.p_un  = .t_data(DateTime(sb.st_ctim))
@@ -1149,8 +1149,8 @@ extension find {
   
   
   
-  func c_perm(_ option: OPTION, _ argvp: inout ArraySlice<String>) -> PLAN {
-    var perm = nextarg(option: option, argvp: &argvp)
+  func c_perm(_ option: OPTION, _ argvp: inout ArraySlice<String>) throws(CmdErr) -> PLAN {
+    var perm = try nextarg(option: option, argvp: &argvp)
     ftsoptions.remove(.NOSTAT)
 
     var new = PLAN(option)
@@ -1166,15 +1166,15 @@ extension find {
     }
     
     guard let mode = try? FileMode(parsing: perm) else {
-      errx(1, "\(option.name): \(perm): illegal mode string")
+      throw CmdErr(1, "\(option.name): \(perm): illegal mode string")
     }
     
     new.p_un = .m_data(FileMode(mode.rawValue & 0o7777))
     return new
   }
   
-  func f_print(_ plan: PLAN, _ entry: inout FTSEntry) -> Bool {
-    emit(entry.path)
+  func f_print(_ plan: PLAN, _ entry: inout FTSEntry) throws(CmdErr) -> Bool {
+    try emit(entry.path)
     return true
   }
   
@@ -1183,8 +1183,8 @@ extension find {
     return PLAN(option)
   }
   
-  func f_print0(_ plan: PLAN, _ entry: inout FTSEntry) -> Bool {
-    emit(entry.path, terminator: "\0")
+  func f_print0(_ plan: PLAN, _ entry: inout FTSEntry) throws(CmdErr) -> Bool {
+    try emit(entry.path, terminator: "\0")
     return true
   }
   
@@ -1203,15 +1203,15 @@ extension find {
     fatalError("badly formed plan")
   }
   
-  func c_regex(_ option: OPTION, _ argvp: inout ArraySlice<String>) -> PLAN {
-    let pattern = nextarg(option: option, argvp: &argvp)
+  func c_regex(_ option: OPTION, _ argvp: inout ArraySlice<String>) throws(CmdErr) -> PLAN {
+    let pattern = try nextarg(option: option, argvp: &argvp)
     let ignoreCase = option.flags & F_IGNCASE != 0
     
     let re: POSIXRegex
     do {
       re = try POSIXRegex(Array(pattern.utf8), extended: regexpExtended, ignoreCase: ignoreCase)
     } catch {
-      errx(1, "\(ignoreCase ? "-iregex" : "-regex"): \(pattern): \(error.message)")
+      throw CmdErr(1, "\(ignoreCase ? "-iregex" : "-regex"): \(pattern): \(error.message)")
     }
     
     var new = PLAN(option)
@@ -1234,18 +1234,18 @@ extension find {
   }
   
   
-  func c_size(_ option: OPTION, _ argvp: inout ArraySlice<String>) -> PLAN {
+  func c_size(_ option: OPTION, _ argvp: inout ArraySlice<String>) throws(CmdErr) -> PLAN {
     var size_str: String
     var new: PLAN
     var endch: Character?
     var scale: Int64 = 0
     
-    size_str = nextarg(option: option, argvp: &argvp)
+    size_str = try nextarg(option: option, argvp: &argvp)
     ftsoptions.remove(.NOSTAT)
 
     new = PLAN(option)
     endch = nil
-    new.p_un = .o_data(Int64(find_parsenum(plan: &new, option: option.name, vp: size_str, endch: &endch, trailingOK: true)))
+    new.p_un = try .o_data(Int64(find_parsenum(plan: &new, option: option.name, vp: size_str, endch: &endch, trailingOK: true)))
     if endch != nil {
       divsize = 0
       
@@ -1263,14 +1263,14 @@ extension find {
       case "P":
         scale = 0x4000000000000
       default:
-        errx(1, "\(option.name): \(size_str): illegal trailing character")
+        throw CmdErr(1, "\(option.name): \(size_str): illegal trailing character")
       }
       
       if case let .o_data(oo) = new.p_un {
         
         
         if oo > Int64.max / scale {
-          errx(1, "\(option.name): \(size_str): value too large")
+          throw CmdErr(1, "\(option.name): \(size_str): value too large")
         }
         new.p_un = .o_data(oo * scale)
       }
@@ -1301,12 +1301,12 @@ extension find {
     
   }
   
-  func c_type(_ option: OPTION, _ argvp: inout ArraySlice<String>) -> PLAN {
+  func c_type(_ option: OPTION, _ argvp: inout ArraySlice<String>) throws(CmdErr) -> PLAN {
     var typestring: String
     var new: PLAN
     let mask: UInt16  // mode_t
     
-    typestring = nextarg(option: option, argvp: &argvp)
+    typestring = try nextarg(option: option, argvp: &argvp)
     if typestring != "d" {
       ftsoptions.remove(.NOSTAT)
     }
@@ -1327,7 +1327,7 @@ extension find {
     case "s":
         mask = FileType.socket.rawValue
     default:
-      errx(1, "\(option.name): \(typestring): unknown type")
+      throw CmdErr(1, "\(option.name): \(typestring): unknown type")
     }
     
     new = PLAN(option)
@@ -1343,12 +1343,12 @@ extension find {
     
   }
   
-  func c_user(_ option: OPTION, _ argvp: inout ArraySlice<String>) -> PLAN {
+  func c_user(_ option: OPTION, _ argvp: inout ArraySlice<String>) throws(CmdErr) -> PLAN {
     var username: String
     var new: PLAN
     var uid: UInt32
     
-    username = nextarg(option: option, argvp: &argvp)
+    username = try nextarg(option: option, argvp: &argvp)
     ftsoptions.remove(.NOSTAT)
 
     new = PLAN(option)
@@ -1362,10 +1362,10 @@ extension find {
       // like atoi(3): the leading digits
       uid = UInt32(username.prefix { $0.isASCII && $0.isNumber }) ?? 0
       if uid == 0 && !username.hasPrefix("0") {
-        errx(1, "\(option.name): \(username): no such user")
+        throw CmdErr(1, "\(option.name): \(username): no such user")
       }
       var endch: Character?
-      uid = UInt32(find_parsenum(plan: &new, option: option.name, vp: cp, endch: &endch))
+      uid = try UInt32(find_parsenum(plan: &new, option: option.name, vp: cp, endch: &endch))
     }
     
     new.p_un = .u_data(UserID(uid))
@@ -1377,12 +1377,12 @@ extension find {
     return PLAN(option)
   }
   
-  func f_expr(_ plan: PLAN, _ entry: inout FTSEntry) async -> Bool {
+  func f_expr(_ plan: PLAN, _ entry: inout FTSEntry) async throws(CmdErr) -> Bool {
     var state = false
     
     if case let .p_data(pp, _) = plan.p_un {
       for p in pp {
-        state = await p.execute(&entry)
+        state = try await p.execute(&entry)
         if !state { break }
       }
       return state
@@ -1405,12 +1405,12 @@ extension find {
     return PLAN(OPTION("**and**", c_simple, nil, 0))
   }
   
-  func f_not(_ plan: PLAN, _ entry: inout FTSEntry) async -> Bool {
+  func f_not(_ plan: PLAN, _ entry: inout FTSEntry) async throws(CmdErr) -> Bool {
     var state = false
     
     if case let .p_data(pp, _) = plan.p_un {
       for p in pp {
-        state = await p.execute(&entry)
+        state = try await p.execute(&entry)
         if !state { break }
       }
       return !state
@@ -1418,12 +1418,12 @@ extension find {
     fatalError("badly formed plan")
   }
   
-  func f_or(_ plan: PLAN, _ entry: inout FTSEntry) async -> Bool {
+  func f_or(_ plan: PLAN, _ entry: inout FTSEntry) async throws(CmdErr) -> Bool {
     var state = false
     
     if case let .p_data(pp, qq) = plan.p_un {
       for p in pp {
-        state = await p.execute(&entry)
+        state = try await p.execute(&entry)
         if !state { break }
       }
       
@@ -1432,7 +1432,7 @@ extension find {
       }
       
       for q in qq {
-        state = await q.execute(&entry)
+        state = try await q.execute(&entry)
         if !state { break }
       }
       return state
@@ -1444,9 +1444,9 @@ extension find {
     return false
   }
   
-  func f_quit(_ plan: PLAN, _ entry: inout FTSEntry) async -> Bool {
-    await finish_execplus()
-    flushOut()
-    exit(Int(exitstatus))
+  func f_quit(_ plan: PLAN, _ entry: inout FTSEntry) async throws(CmdErr) -> Bool {
+    try await finish_execplus()
+    try flushOut()
+    throw CmdErr(Int(exitstatus), "")
   }
 }

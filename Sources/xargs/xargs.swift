@@ -138,15 +138,15 @@ struct ByteReader {
 
   /// How the number given to an option is checked: the same as strtonum(3), with the message it would give.  It has
   /// to be a whole decimal number (white space and a sign may come first) within the limits.
-  func number(_ option: String, _ arg: String, _ low: Int, _ high: Int) -> Int {
+  func number(_ option: String, _ arg: String, _ low: Int, _ high: Int) throws(CmdErr) -> Int {
     guard let n = parseSignedDecimal(arg) else {
-      errx(1, "-\(option) \(arg): invalid")
+      throw CmdErr(1, "-\(option) \(arg): invalid")
     }
     if n < low {
-      errx(1, "-\(option) \(arg): too small")
+      throw CmdErr(1, "-\(option) \(arg): too small")
     }
     if n > high {
-      errx(1, "-\(option) \(arg): too large")
+      throw CmdErr(1, "-\(option) \(arg): too large")
     }
     return n
   }
@@ -160,7 +160,7 @@ struct ByteReader {
     // 5000.
     let arg_max = Sysconf.scArgMax
     if arg_max == -1 {
-      errx(1, "sysconf(_SC_ARG_MAX) failed")
+      throw CmdErr(1, "sysconf(_SC_ARG_MAX) failed")
     }
     // (the size of a pointer)
     let pointerSize = MemoryLayout<Int>.size
@@ -202,19 +202,19 @@ struct ByteReader {
         opts.Jflag = true
         opts.replstr = Array(optarg.utf8)
       case "L":
-        opts.Lflag = number(ch, optarg, 1, Int(Int32.max))
+        opts.Lflag = try number(ch, optarg, 1, Int(Int32.max))
         opts.nflag = false  /* Override */
         opts.nargs = 5000
       case "n":
         opts.nflag = true
-        opts.nargs = number(ch, optarg, 1, Int(Int32.max))
+        opts.nargs = try number(ch, optarg, 1, Int(Int32.max))
         opts.Lflag = 0  /* Override */
       case "o":
         opts.oflag = true
       case "P":
-        opts.maxprocs = number(ch, optarg, 0, Int(Int32.max))
+        opts.maxprocs = try number(ch, optarg, 0, Int(Int32.max))
         guard let limit = try? processLimit() else {
-          errx(1, "getrlimit failed")
+          throw CmdErr(1, "getrlimit failed")
         }
         if opts.maxprocs == 0 || limit < UInt64(opts.maxprocs) {
           opts.maxprocs = Int(Int32(truncatingIfNeeded: limit))
@@ -222,17 +222,17 @@ struct ByteReader {
       case "p":
         opts.pflag = true
       case "R":
-        opts.Rflag = number(ch, optarg, Int(Int32.min), Int(Int32.max))
+        opts.Rflag = try number(ch, optarg, Int(Int32.min), Int(Int32.max))
         if opts.Rflag == 0 {
-          errx(1, "-\(ch) \(optarg): must be non-zero")
+          throw CmdErr(1, "-\(ch) \(optarg): must be non-zero")
         }
       case "r":
         /* GNU compatibility */
         break
       case "S":
-        opts.Sflag = number(ch, optarg, 0, Int(Int32.max))
+        opts.Sflag = try number(ch, optarg, 0, Int(Int32.max))
       case "s":
-        opts.nline = number(ch, optarg, 0, Int(Int32.max))
+        opts.nline = try number(ch, optarg, 0, Int(Int32.max))
         opts.pad = 0  /* assume the -s value is valid */
       case "t":
         opts.tflag = true
@@ -265,7 +265,7 @@ struct ByteReader {
       opts.xflag = true
     }
     if let r = opts.replstr, r.isEmpty {
-      errx(1, "replstr may not be empty")
+      throw CmdErr(1, "replstr may not be empty")
     }
     return opts
   }
@@ -304,12 +304,12 @@ struct ByteReader {
     // Buffer space is the default or specified space, minus the length of the utility name and arguments.
     let nline = o.nline - cnt
     if nline <= 0 {
-      errx(1, "insufficient space for command")
+      throw CmdErr(1, "insufficient space for command")
     }
     ebp = nline - 1
 
     while true {
-      parseInput()
+      try parseInput()
     }
   }
 
@@ -318,7 +318,7 @@ struct ByteReader {
     input.next().map { Int32($0) } ?? EOF
   }
 
-  func parseInput() {
+  func parseInput() throws(CmdErr) {
     let o = options!
     var last_was_backslashed = false
 
@@ -330,8 +330,8 @@ struct ByteReader {
     case EOF:
       /* No arguments since last exec. */
       if buf.isEmpty {
-        waitchildren(utilityName, true)
-        exit(rval)
+        try waitchildren(utilityName, true)
+        throw CmdErr(rval, "")
       }
       step = .arg1
     case Int32(UInt8(ascii: " ")), Int32(UInt8(ascii: "\t")):
@@ -388,7 +388,7 @@ struct ByteReader {
           ch = readChar()
           if ch == EOF {
             warnx("backslash at EOF")
-            xexit(utilityName, 1)
+            try xexit(utilityName, 1)
           }
         }
         step = .addch
@@ -400,7 +400,7 @@ struct ByteReader {
     if step == .arg1 {
       if insingle || indouble {
         warnx("unterminated quote")
-        xexit(utilityName, 1)
+        try xexit(utilityName, 1)
       }
       step = .arg2
     }
@@ -416,8 +416,8 @@ struct ByteReader {
       /* 6591323: Essentially the same as the EOF handling above. */
       if foundeof && buf.count - o.eofstr.count == 0 {
         // (the name is what comes after the replacement string of -J, if there is any: what the C has in argv)
-        waitchildren(jfound ? (afterJ.first.map { text($0) } ?? "(null)") : "(null)", true)
-        exit(rval)
+        try waitchildren(jfound ? (afterJ.first.map { text($0) } ?? "(null)") : "(null)", true)
+        throw CmdErr(rval, "")
       }
 
       /* Do not make empty args unless they are quoted */
@@ -443,15 +443,15 @@ struct ByteReader {
       if xs.count == o.nargs || buf.count + count * o.pad > ebp || ch == EOF || (o.Lflag <= count && o.xflag) || foundeof {
         if o.xflag && xs.count != o.nargs && buf.count + count * o.pad > ebp {
           warnx("insufficient space for arguments")
-          xexit(utilityName, 1)
+          try xexit(utilityName, 1)
         }
         if jfound {
           xs += afterJ
         }
-        prerun()
+        try prerun()
         if ch == EOF || foundeof {
-          waitchildren(utilityName, true)
-          exit(rval)
+          try waitchildren(utilityName, true)
+          throw CmdErr(rval, "")
         }
         buf = []
         xs = []
@@ -466,17 +466,17 @@ struct ByteReader {
         /* If only one argument, not enough buffer space. */
         if xs.isEmpty {
           warnx("insufficient space for argument")
-          xexit(utilityName, 1)
+          try xexit(utilityName, 1)
         }
         /* Didn't hit argument limit, so if xflag object. */
         if o.xflag {
           warnx("insufficient space for arguments")
-          xexit(utilityName, 1)
+          try xexit(utilityName, 1)
         }
         if jfound {
           xs += afterJ
         }
-        prerun()
+        try prerun()
         xs = []
         buf = Array(buf[argp...])
         argp = 0
@@ -498,12 +498,12 @@ struct ByteReader {
   }
 
   /// Do things necessary before run()'ing, such as -I substitution, and then call run().
-  func prerun() {
+  func prerun() throws(CmdErr) {
     let o = options!
     var repls = o.Rflag
 
     if argc == 0 || repls == 0 {
-      run(base + xs)
+      try run(base + xs)
       return
     }
 
@@ -519,7 +519,7 @@ struct ByteReader {
         tmp.append(substituted)
         if error {
           warnx("command line cannot be assembled, too long")
-          xexit(utilityName, 1)
+          try xexit(utilityName, 1)
         }
         if repls > 0 {
           repls -= 1
@@ -529,7 +529,7 @@ struct ByteReader {
       }
     }
 
-    run(tmp)
+    try run(tmp)
 
     // Free the input line buffer, if we have one.
     inpline = nil
@@ -594,7 +594,7 @@ struct ByteReader {
     return (s2, error)
   }
 
-  func run(_ argv: [Bytes]) {
+  func run(_ argv: [Bytes]) throws(CmdErr) {
     let o = options!
 
     // If the user wants to be notified of each command before it is executed, notify them.  If they want the
@@ -628,20 +628,25 @@ struct ByteReader {
     let input: SpawnFileAction = .open(FilePath(o.oflag ? "/dev/tty" : "/dev/null"), as: .standardInput, access: .readOnly)
     do {
       let pid = try spawnProgram(text(argv[0]), arguments: argv.map(cstring), searchPath: true, fileActions: [input])
-      pidsAdd(pid)
-      waitchildren(text(argv[0]), false)
-    } catch {
+      try pidsAdd(pid)
+      try waitchildren(text(argv[0]), false)
+    } catch(let error as POSIXErrno) {
       // If we couldn't invoke the utility wait until all other children have exited before exiting with 126 or 127
       // without reading any further input.
-      waitchildren(text(argv[0]), true)
-      warnc(error, text(argv[0]))
-      exit(Errno(rawValue: error.code) == .noSuchFileOrDirectory ? 127 : 126)
+      try waitchildren(text(argv[0]), true)
+      throw CmdErr(Errno(rawValue: error.code) == .noSuchFileOrDirectory ? 127 : 126,
+                   errno: error)
+    } catch(let error as CmdErr) {
+      throw error
+      // FIXME: why do I need this catch -- I thought the only errors thrown were POSIXErrno and CmdErr
+    } catch {
+      throw CmdErr(127, error.localizedDescription)
     }
   }
 
   /// Wait for a tracked child to exit and return its pid and exit status.
   ///
-  /// Ignores (discards) all untracked child processes.  Returns nil if no tracked children exist (ECHILD).  If block
+  /// Igno res (discards) all untracked child processes.  Returns nil if no tracked children exist (ECHILD).  If block
   /// is set, waits indefinitely for a child process to exit.  If block is not set and no children have exited,
   /// returns pid 0 immediately.
   func xwait(_ block: Bool) throws(POSIXErrno) -> (pid: Int32, status: Int32)? {
@@ -656,12 +661,12 @@ struct ByteReader {
     return (0, 0)
   }
 
-  func xexit(_ name: String, _ code: Int32) -> Never {
-    waitchildren(name, true)
-    exit(Int(code))
+  func xexit(_ name: String, _ code: Int32) throws(CmdErr) -> Never {
+    try waitchildren(name, true)
+    throw CmdErr(Int(code), "")
   }
 
-  func waitchildren(_ name: String, _ waitallIn: Bool) {
+  func waitchildren(_ name: String, _ waitallIn: Bool) throws(CmdErr) {
     var waitall = waitallIn
     var cause_exit: Int32 = 0
 
@@ -672,14 +677,13 @@ struct ByteReader {
       } catch {
         // (no children is not an error)
         if Errno(rawValue: error.code) != .noChildProcess {
-          warnc(error, "waitpid")
-          exit(1)
+          throw CmdErr(1, errno: POSIXErrno(error.code, reason: "waitpid"))
         }
         found = nil
       }
       guard let (pid, status) = found, pid > 0 else {
         if cause_exit != 0 {
-          exit(Int(cause_exit))
+          throw CmdErr(Int(cause_exit), "")
         }
         return
       }
@@ -709,9 +713,9 @@ struct ByteReader {
     childpids = [Int32](repeating: 0, count: maxprocs)
   }
 
-  func pidsAdd(_ pid: Int32) {
+  func pidsAdd(_ pid: Int32) throws(CmdErr) {
     guard let slot = childpids.firstIndex(of: 0) else {
-      errx(1, "internal error: no free pid slot")
+      throw CmdErr(1, "internal error: no free pid slot")
     }
     childpids[slot] = pid
     curprocs += 1

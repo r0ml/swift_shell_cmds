@@ -185,27 +185,21 @@ final class hexdump : ShellCommand {
 
     let av = programName
     if av.split(separator: "/").last != "od" {
-      do {
-        try newsyntax(&opts)
-      } catch let e as CmdErr {
-        throw e
-      } catch(let e) {
-        err(1, String(describing: e))
-      }
+      try newsyntax(&opts)
     } else {
       try oldsyntax(&opts)
     }
     
     /* figure out the data block size */
     for t in fsArray {
-      t.bcnt = size(fs: t)
+      t.bcnt = try size(fs: t)
       if blocksize < t.bcnt {
         blocksize = t.bcnt
       }
     }
     /* rewrite the rules, do syntax checking */
     for t in fsArray {
-      rewrite(fs: t)
+      try rewrite(fs: t)
     }
     return opts
   }
@@ -223,7 +217,7 @@ final class hexdump : ShellCommand {
 #if !(os(macOS) || targetEnvironment(macCatalyst))
     caph_cache_catpages()
     if caph_limit_stdio() < 0 {
-      err(1, "capsicum")
+      throw CmdErr(1, errno: POSIXErrno(reason: "capsicum"))
     }
 #endif
     

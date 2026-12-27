@@ -39,21 +39,21 @@ let nl = Int32(Character("\n").asciiValue!)
 let spec = ".#-+ 0123456789"
 
 extension hexdump {
-  func addfile(_ name: String) throws {
+  func addfile(_ name: String) throws(CmdErr) {
     // var ch: Int32
     
     guard let contents = try? FilePath(name).readAsString() else {
-      err(1, name)
+      throw CmdErr(1, name)
     }
     let buf = contents.split(separator: "\n")
     for ln in buf {
       let k = ln.trimming([" "])
       if k.isEmpty || k.first == "#" { continue }
-      add(String(ln) )
+      try add(String(ln) )
     }
   }
   
-  func add(_ fmt: String) {
+  func add(_ fmt: String) throws(CmdErr) {
 
     // start new linked list of format units
     let tfs = FS(fmt: fmt)
@@ -78,7 +78,7 @@ extension hexdump {
         
         if let k = p.first,
            !(k.isWhitespace || k == "/") {
-          badfmt(fmt)
+          try badfmt(fmt)
         }
         // may overwrite either white space or slash
         tfu.reps = Int(savep)!
@@ -97,7 +97,7 @@ extension hexdump {
         let savep = String(p.prefix { $0.isNumber } )
         p = p.dropFirst(savep.count)
         if p.isEmpty || !p.first!.isWhitespace {
-            badfmt(fmt)
+            try badfmt(fmt)
           }
         tfu.bcnt = Int(savep)!
         
@@ -107,13 +107,13 @@ extension hexdump {
       
       // format
       if p.first != "\"" {
-        badfmt(fmt)
+        try badfmt(fmt)
       }
 
       let savep = p.dropFirst()
       p = p.dropFirst().trimmingPrefix { $0 != "\"" }
       if p.isEmpty {
-        badfmt(fmt)
+        try badfmt(fmt)
       }
       let nfmt = savep.dropLast(p.count)
 
@@ -123,7 +123,7 @@ extension hexdump {
   }
   
   
-  func size(fs: FS) -> Int {
+  func size(fs: FS) throws(CmdErr) -> Int {
 //    var bcnt: Int,
 
 
@@ -155,7 +155,7 @@ extension hexdump {
         fmt = fmt.trimmingPrefix { spec.dropFirst().contains($0) }
 
         if fmt.isEmpty {
-          badnoconv()
+          try badnoconv()
         }
         if fmt.first == ".",
             let sc = String(fmt.dropFirst()).first,
@@ -193,7 +193,7 @@ extension hexdump {
     return cursize
   }
   
-  func rewrite(fs: FS) {
+  func rewrite(fs: FS) throws(CmdErr) {
     enum Sokay {
       case notOkay
       case useBcnt
@@ -228,12 +228,12 @@ extension hexdump {
           sokay = .useBcnt
           p1 = p1.dropFirst().trimmingPrefix { spec.contains($0) }
           if p1.isEmpty {
-            badnoconv()
+            try badnoconv()
           }
         } else {
           p1 = p1.dropFirst().trimmingPrefix { spec.dropFirst().contains($0 )}
           if p1.isEmpty {
-            badnoconv()
+            try badnoconv()
           }
           if p1.first == ".",
              let sc = String(p1.dropFirst()).first,
@@ -257,7 +257,7 @@ extension hexdump {
           case 0, 1:
             pr.bcnt = 1
           default:
-            badcnt( String(p1.first!) )
+            try badcnt( String(p1.first!) )
           }
         case "d", "i", "o", "u", "x", "X":
           // %d and %i are signed; the rest are unsigned
@@ -273,7 +273,7 @@ extension hexdump {
           case 8:
             pr.bcnt = 8
           default:
-            badcnt( String(p1.first!) )
+            try badcnt( String(p1.first!) )
           }
         case "e", "E", "f", "g", "G":
           pr.flags = prOptions.F_DBL
@@ -287,14 +287,14 @@ extension hexdump {
               cs = "L" + String(cs.first!)
               pr.bcnt = MemoryLayout<CLong>.size
             } else {
-              badcnt(String(p1.first!))
+              try badcnt(String(p1.first!))
             }
           }
         case "s":
           pr.flags = prOptions.F_STR
           switch sokay {
           case .notOkay:
-            badsfmt()
+            try badsfmt()
           case .useBcnt:
             pr.bcnt = fu.bcnt
           case .usePrec:
@@ -314,7 +314,7 @@ extension hexdump {
             case "d", "o", "x":
               cs = "q" + String(p1.dropFirst(2).first!)
             default:
-              badconv( String(p1.prefix(3)) )
+              try badconv( String(p1.prefix(3)) )
             }
           case "c":
             pr.flags = prOptions.F_C
@@ -324,7 +324,7 @@ extension hexdump {
             case 0, 1:
               pr.bcnt = 1
             default:
-              badcnt(String(p1.prefix(2)))
+              try badcnt(String(p1.prefix(2)))
             }
           case "p":
             pr.flags = prOptions.F_P
@@ -333,7 +333,7 @@ extension hexdump {
             case 0, 1:
               pr.bcnt = 1
             default:
-              badcnt(String(p1.prefix(2)))
+              try badcnt(String(p1.prefix(2)))
             }
           case "u":
             pr.flags = prOptions.F_U
@@ -343,7 +343,7 @@ extension hexdump {
             case 0, 1:
               pr.bcnt = 1
             default:
-              badcnt(String(p1.prefix(2)))
+              try badcnt(String(p1.prefix(2)))
             }
           case "n":
             // prints a newline (only the end-of-data format is used, so this is what is left at the end)
@@ -356,10 +356,10 @@ extension hexdump {
             fu.prArray.last!.bcnt = 0
             continue
           default:
-            badconv(String(p1.prefix(2)))
+            try badconv(String(p1.prefix(2)))
           }
         default:
-          badconv(String(p1.prefix(2)))
+          try badconv(String(p1.prefix(2)))
         }
         
         pr.fmt = "\(String(fmtp.prefix(fmtp.count - p1.count)))\(cs)"
@@ -370,7 +370,7 @@ extension hexdump {
         if !(pr.flags == prOptions.F_ADDRESS) && fu.bcnt != 0 {
           nconv += 1
           if nconv > 1 {
-            errx(1, "byte count with multiple conversion characters")
+            throw CmdErr(1, "byte count with multiple conversion characters")
           }
         }
       }
@@ -436,23 +436,23 @@ extension hexdump {
     return res
   }
   
-  func badcnt(_ s: String) {
-    errx(1, "\(s): bad byte count")
+  func badcnt(_ s: String) throws(CmdErr) {
+    throw CmdErr(1, "\(s): bad byte count")
   }
   
-  func badsfmt() {
-    errx(1, "%s: requires a precision or a byte count")
+  func badsfmt() throws(CmdErr) {
+    throw CmdErr(1, "%s: requires a precision or a byte count")
   }
   
-  func badfmt(_ fmt: String) {
-    errx(1, "\"\(fmt)\": bad format")
+  func badfmt(_ fmt: String) throws(CmdErr) {
+    throw CmdErr(1, "\"\(fmt)\": bad format")
   }
   
-  func badconv(_ ch: String) {
-    errx(1, "%\(ch): bad conversion character")
+  func badconv(_ ch: String) throws(CmdErr) {
+    throw CmdErr(1, "%\(ch): bad conversion character")
   }
   
-  func badnoconv() {
-    errx(1, "missing conversion character")
+  func badnoconv() throws(CmdErr) {
+    throw CmdErr(1, "missing conversion character")
   }
 }

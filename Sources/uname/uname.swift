@@ -112,44 +112,48 @@ let env_opts : [String:String] = [
   var output = ""
 
   /// Writes what has been collected; ends the run if that can't be done.
-  func flushOutput() {
+  func flushOutput() throws(CmdErr) {
     do {
       try FileDescriptor.standardOutput.writeAll(Array(output.utf8))
       output = ""
     } catch {
-      warnc((error as? Errno) ?? Errno.ioError, "stdout")
-      exit(1)
+      throw CmdErr(1, errno: POSIXErrno((error as? Errno) ?? Errno.ioError, reason: "stdout"))
     }
   }
 
   func runCommand() throws(CmdErr) {
-    print_uname(options.flags)
-    flushOutput()
+    try print_uname(options.flags)
+    try flushOutput()
   }
 
-  func print_uname(_ flags : Flags) {
+  func print_uname(_ flags : Flags) throws(CmdErr) {
     var space = false
 
-    func show(_ flag : Flags, _ option: String, _ native: () -> String) {
+    func show(_ flag : Flags, _ option: String, _ native: () throws(CmdErr) -> String) throws(CmdErr) {
       if flags.contains(flag) {
         if space {
           output += " "
         } else {
           space = true
         }
-        output += scan_env(option) ?? native()
+        if let s = scan_env(option) {
+          output += s
+        } else {
+          output += try native()
+        }
       }
     }
 
-    show(.SFLAG, "s") { native_q("kern.ostype") }
-    show(.NFLAG, "n") { native_q("kern.hostname") }
-    show(.RFLAG, "r") { native_q("kern.osrelease") }
-    show(.VFLAG, "v") {
+    try show(.SFLAG, "s") { () throws(CmdErr) -> String in try native_q("kern.ostype") }
+    try show(.NFLAG, "n") { () throws(CmdErr) -> String in try native_q("kern.hostname") }
+    try show(.RFLAG, "r") { () throws(CmdErr) -> String in try native_q("kern.osrelease") }
+    try show(.VFLAG, "v") { () throws(CmdErr) -> String in
       // tabs and newlines in the version are shown as spaces
-      String(decoding: Array(native_q("kern.version").utf8).map { $0 == 0x0a || $0 == 0x09 ? 0x20 : $0 }, as: UTF8.self)
+      let v = try native_q("kern.version")
+      return String(decoding: Array(v.utf8).map { $0 == 0x0a || $0 == 0x09 ? 0x20 : $0 }, as: UTF8.self)
     }
-    show(.MFLAG, "m") { native_q("hw.machine") }
-    show(.PFLAG, "p") { arch }
+    try show(.MFLAG, "m") { () throws(CmdErr) -> String in try native_q("hw.machine") }
+    try show(.PFLAG, "p") { () throws(CmdErr) -> String in arch }
 
     output += "\n"
   }
@@ -167,13 +171,12 @@ let env_opts : [String:String] = [
   }
 
   /// What the system says about itself under this name.  (What was to be written before a failure is written.)
-  func native_q(_ name : String) -> String {
+  func native_q(_ name : String) throws(CmdErr) -> String {
     do {
       return try Sysctl.getString(name)
-    } catch {
-      flushOutput()
-      warnc(error, "sysctl")
-      exit(1)
+    } catch(let e) {
+      try flushOutput()
+      throw CmdErr(1, errno: e) // reason: "sysctl"
     }
   }
 

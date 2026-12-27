@@ -57,7 +57,7 @@ extension find {
     paren_squish.  In comments below, an expression is either a
     simple node or a f_expr node containing a list of simple nodes.
    */
-  func yankexpr(_ planp : inout ArraySlice<PLAN>) -> PLAN? {
+  func yankexpr(_ planp : inout ArraySlice<PLAN>) throws(CmdErr) -> PLAN? {
     
     /* first pull the top node from the plan */
     guard var node = yanknode(&planp) else { return nil }
@@ -71,8 +71,8 @@ extension find {
     if node.name == "(" {
       var subplan : [PLAN] = []
       while true {
-        guard let next = yankexpr(&planp) else {
-          errx(1, "(: missing closing ')'");
+        guard let next = try yankexpr(&planp) else {
+          throw CmdErr(1, "(: missing closing ')'");
         }
         /*
          * If we find a closing ')' we store the collected
@@ -83,7 +83,7 @@ extension find {
          */
         if next.name == ")" {
           if subplan.isEmpty {
-            errx(1, "(): empty inner expression");
+            throw CmdErr(1, "(): empty inner expression");
           }
           node.p_un = .p_data(subplan, [])
           node.option = OPTION("**expr**", node.option.create, f_expr, node.option.flags)
@@ -101,7 +101,7 @@ extension find {
    * paren_squish --
    *  replaces "parenthesized" plans in our search plan with "expr" nodes.
    */
-  func paren_squish(_ plan : ArraySlice<PLAN>) -> [PLAN] {
+  func paren_squish(_ plan : ArraySlice<PLAN>) throws(CmdErr) -> [PLAN] {
     var result : [PLAN] = []  /* pointer to head of result plan */
     
     var planx = plan
@@ -110,13 +110,13 @@ extension find {
      * collect its results together.
      */
     
-    while let expr = yankexpr(&planx) {
+    while let expr = try yankexpr(&planx) {
       /*
        * if we find an unclaimed ')' it means there is a missing
        * '(' someplace.
        */
       if (expr.name == ")") {
-        errx(1, "): no beginning '('");
+        throw CmdErr(1, "): no beginning '('");
       }
       
       /* add the expression to our result plan */
@@ -129,7 +129,7 @@ extension find {
    * not_squish --
    *  compresses "!" expressions in our search plan.
    */
-  func not_squish(_ planx : [PLAN]) -> [PLAN] {
+  func not_squish(_ planx : [PLAN]) throws(CmdErr) -> [PLAN] {
     var result : [PLAN] = [] /* pointer to head of result plan */
     var plan = ArraySlice(planx)
     
@@ -140,7 +140,7 @@ extension find {
        */
       if next.name == "**expr**",
          case let .p_data(nd, _) = next.p_un {
-        next.p_un = .p_data(not_squish(nd), [])
+        next.p_un =  try .p_data(not_squish(nd), [])
       }
       
       /*
@@ -157,10 +157,10 @@ extension find {
           node = yanknode(&plan)
         }
         guard var node else {
-          errx(1, "!: no following expression")
+          throw CmdErr(1, "!: no following expression")
         }
         if (node.name == "-o" || node.name == "-or") {
-          errx(1, "!: nothing between ! and -o");
+          throw CmdErr(1, "!: nothing between ! and -o");
         }
         
         /*
@@ -169,7 +169,7 @@ extension find {
          */
         if node.name == "**expr**",
            case let .p_data(nd, _) = node.p_un {
-          node.p_un = .p_data(not_squish(nd), [])
+          node.p_un = try .p_data(not_squish(nd), [])
         }
         if (notlevel % 2 != 1) {
           next = node;
@@ -190,7 +190,7 @@ extension find {
    * or_squish --
    *  compresses -o expressions in our search plan.
    */
-  func or_squish(_ planx : [PLAN]) -> [PLAN] {
+  func or_squish(_ planx : [PLAN]) throws(CmdErr) -> [PLAN] {
     var result : [PLAN] = []/* pointer to head of result plan */
     var plan = ArraySlice(planx)
     while var next = yanknode(&plan) {
@@ -200,13 +200,13 @@ extension find {
        */
       if next.name == "**expr**",
          case let .p_data(nd, _) = next.p_un {
-        next.p_un = .p_data(or_squish(nd), [])
+        next.p_un = try .p_data(or_squish(nd), [])
       }
       
       /* if we encounter a not then look for or's in the subplan */
       if next.name == "!" || next.name == "-not",
          case let .p_data(od, _) = next.p_un {
-        next.p_un = .p_data(or_squish(od), [])
+        next.p_un = try .p_data(or_squish(od), [])
       }
       
       /*
@@ -216,11 +216,11 @@ extension find {
        */
       if (next.name == "-o" || next.name == "-or") {
         if result.isEmpty {
-          errx(1, "-o: no expression before -o");
+          throw CmdErr(1, "-o: no expression before -o");
         }
-        let q = or_squish(Array(plan))
+        let q = try or_squish(Array(plan))
         if q.isEmpty {
-          errx(1, "-o: no expression after -o");
+          throw CmdErr(1, "-o: no expression after -o");
         }
         next.p_un = .p_data(result, q)
         // FIXME: was next, now [next]

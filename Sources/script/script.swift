@@ -182,8 +182,7 @@ struct BufferElement {
         opts.flushtime = atoi(optarg)
         if opts.flushtime < 0 {
           // (what err(3) says with no error: "Undefined error: 0")
-          warnc(Errno(rawValue: 0), "invalid flush time \(opts.flushtime)")
-          exit(1)
+          throw CmdErr(1, "invalid flush time \(opts.flushtime)")
         }
       case "T":
         opts.tflg = true
@@ -220,12 +219,13 @@ struct BufferElement {
                                     permissions: [.ownerReadWrite, .groupReadWrite, .otherReadWrite])
       }
     } catch {
-      die(error, o.fname)
+      try die(error, o.fname)
     }
     fscript = f
 
     if o.pflg {
       try await playback(f)
+      return
     }
 
     // the terminal this is run from, if it is one: the pseudo-terminal is made like it
@@ -261,7 +261,7 @@ struct BufferElement {
     }
 
     if o.rawout {
-      record([], .s)
+      try record([], .s)
     }
 
     if !o.qflg {
@@ -283,8 +283,8 @@ struct BufferElement {
     let child = startChild(o.args, slave: pty.slave, slaveName: pty.slaveName)
     try? pty.slave.close()
 
-    mainLoop(o)
-    finish(child)
+    try mainLoop(o)
+    try finish(child)
   }
 
   /// Ends the run because of an error with the given `errno`: "script: what: reason", exiting with status 1.
@@ -341,15 +341,14 @@ struct BufferElement {
   }
 
   /// Ends the run because of an error: "script: what: reason", exiting with status 1.
-  func die(_ error: any Error, _ what: String? = nil) -> Never {
+  func die(_ error: any Error, _ what: String? = nil) throws(CmdErr) -> Never {
     let reason = (error as? Errno)?.description ?? "\(error)"
     var se = FileDescriptor.standardError
-    print("\(programName): " + (what.map { "\($0): " } ?? "") + reason, to: &se)
-    exit(1)
+    throw CmdErr(1, (what.map { "\($0): " } ?? "") + reason)
   }
 
   /// Copies between the terminal and the pseudo-terminal until the command is done with the latter.
-  func mainLoop(_ o: CommandOptions) {
+  func mainLoop(_ o: CommandOptions) throws(CmdErr) {
     var pending = [BufferElement]()
     var start = DateTime().secs
     var tvec = start
@@ -382,7 +381,7 @@ struct BufferElement {
           readstdin = false
         } else {
           if o.rawout {
-            record(data, .i)
+            try record(data, .i)
           }
           pending.append(BufferElement(rpos: 0, ibuf: data))
         }
@@ -399,7 +398,7 @@ struct BufferElement {
               break
             }
             warnc(error, "write master")
-            done(1)
+            try done(1)
           }
           if cc == 0 {
             break   /* retry later ? */
@@ -420,7 +419,7 @@ struct BufferElement {
         }
         _ = try? FileDescriptor.standardOutput.writeAll(data)
         if o.rawout {
-          record(data, .o)
+          try record(data, .o)
         } else {
           write(fscript, bytes: data)
         }
@@ -433,23 +432,23 @@ struct BufferElement {
     }
   }
 
-  func finish(_ child: Int32) {
+  func finish(_ child: Int32) throws(CmdErr) {
     if child == 0 {
-      done(1)
+      try done(1)
     }
     if let status = try? waitForChild(child) {
       /* (a status that is neither can't happen) */
-      done(WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? WTERMSIG(status) : 1)
+      try done(WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? WTERMSIG(status) : 1)
     }
-    done(0)
+    try done(0)
   }
 
-  func done(_ eno : Int32) -> Never {
+  func done(_ eno : Int32) throws(CmdErr) -> Never {
     if let saved = savedTerminal {
       try? FileDescriptor.standardInput.setTerminalAttributes(saved, when: .afterOutputDiscardingInput)
     }
     if options.rawout {
-      record([], .e)
+      try record([], .e)
     }
     if !options.qflg {
       if !options.rawout {
@@ -462,11 +461,11 @@ struct BufferElement {
     }
     try? fscript.close()
     try? master.close()
-    exit(Int(eno))
+    throw CmdErr(Int(eno), "")
   }
 
   /// Writes a record, with its header, to the typescript.
-  func record(_ buf : [UInt8], _ direction : ScrDirection) {
+  func record(_ buf : [UInt8], _ direction : ScrDirection) throws(CmdErr) {
     var stampx = stamp()
     let now = DateTime()
     stampx.scr_len = UInt64(buf.count)
@@ -478,7 +477,7 @@ struct BufferElement {
     do {
       try fscript.writeAll(stampx.bytes + buf)
     } catch {
-      die(error, "writev")
+      try die(error, "writev")
     }
   }
 
@@ -495,19 +494,19 @@ struct BufferElement {
     return result
   }
 
-  func consume(_ fp : FileDescriptor, _ len : UInt64, _ reg : Bool) {
+  func consume(_ fp : FileDescriptor, _ len : UInt64, _ reg : Bool) throws(CmdErr) {
     if reg {
       do {
         _ = try fp.seek(offset: Int64(bitPattern: len), from: .current)
       } catch {
-        die(error)
+        try die(error)
       }
     } else {
       var left = len
       while left > 0 {
         let l = Int(min(UInt64(DEF_BUF), left))
         if readFully(fp, l).count != l {
-          err(1, "cannot read buffer")
+          throw CmdErr(1, errno: POSIXErrno(reason: "cannot read buffer"))
         }
         left -= UInt64(l)
       }
@@ -542,7 +541,7 @@ struct BufferElement {
     try? out.setTerminalAttributes(raw, when: .now)
   }
 
-  func playback(_ fp : FileDescriptor) async throws(CmdErr) -> Never {
+  func playback(_ fp : FileDescriptor) async throws(CmdErr) {
     // (seconds, nanoseconds) of the time of the last record that was shown, and of this one
     var tsi = (sec: 0, nsec: 0)
     var tso = (sec: 0, nsec: 0)
@@ -556,7 +555,7 @@ struct BufferElement {
         size = try fp.seek(offset: 0, from: .end)
         _ = try fp.seek(offset: 0, from: .start)
       } catch {
-        die(error, "fstat failed")
+        try die(error, "fstat failed")
       }
     }
 
@@ -565,7 +564,7 @@ struct BufferElement {
     while !reg || nread < size {
       guard var stampx = stamp(readFully(fp, stamp.size)) else {
         if reg {
-          err(1, "reading playback header")
+          throw CmdErr(1, errno: POSIXErrno(reason: "reading playback header"))
         } else {
           break
         }
@@ -575,7 +574,7 @@ struct BufferElement {
 
       // unsigned arithmetic, as the length is checked against what is left of the file
       if reg && stampx.scr_len > UInt64(bitPattern: size - save_len) &- UInt64(bitPattern: nread) {
-        errx(1, "invalid stamp")
+        throw CmdErr(1, "invalid stamp")
       }
 
       save_len = save_len &+ Int64(bitPattern: stampx.scr_len)
@@ -592,7 +591,7 @@ struct BufferElement {
           print("Script started on \(ctimeLine(tclock))", terminator: "")
         }
         tsi = tso
-        consume(fp, stampx.scr_len, reg)
+        try consume(fp, stampx.scr_len, reg)
         try termset()
         onExit { termreset() }
       case .e:
@@ -600,10 +599,10 @@ struct BufferElement {
         if !options.qflg {
           print("\nScript done on \(ctimeLine(tclock))", terminator: "")
         }
-        consume(fp, stampx.scr_len, reg)
+        try consume(fp, stampx.scr_len, reg)
       case .i:
         /* throw input away */
-        consume(fp, stampx.scr_len, reg)
+        try consume(fp, stampx.scr_len, reg)
       case .o:
         if options.tflg {
           if stampx.scr_len == 0 {
@@ -632,17 +631,16 @@ struct BufferElement {
           let l = Int(min(UInt64(DEF_BUF), left))
           let data = readFully(fp, l)
           if data.count != l {
-            err(1, "cannot read buffer")
+            throw CmdErr(1, errno: POSIXErrno(reason: "cannot read buffer"))
           }
           _ = try? FileDescriptor.standardOutput.writeAll(data)
           left -= UInt64(l)
         }
       default:
-        errx(1, "invalid direction")
+        throw CmdErr(1, "invalid direction")
       }
       nread = nread &+ save_len
     }
     try? fp.close()
-    exit(0)
   }
 }

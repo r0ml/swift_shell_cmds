@@ -52,8 +52,8 @@ extension hexdump {
 #endif
     
     // the initial (default) address formats; -A may change them later
-    add("\"%07.7_Ao\n\"")
-    add("\"%07.7_ao  \"")
+    try add("\"%07.7_Ao\n\"")
+    try add("\"%07.7_ao  \"")
     odmode = true
     
     let go = BSDGetopt("A:aBbcDdeFfHhIij:LlN:Oost:vXx")
@@ -72,32 +72,32 @@ extension hexdump {
 #endif
           fsArray[1].fuArray[0].fmt = padding
         default:
-          errx(1, "\(optarg): invalid address base")
+          throw CmdErr(1, "\(optarg): invalid address base")
         }
       case "a":
-        odformat("a")
+        try odformat("a")
       case "B", "o":
-        odformat("o2")
+        try odformat("o2")
       case "b":
-        odformat("o1")
+        try odformat("o1")
       case "c":
-        odformat("c")
+        try odformat("c")
       case "d":
-        odformat("u2")
+        try odformat("u2")
       case "D":
-        odformat("u4")
+        try odformat("u4")
       case "e", "F":
-        odformat("fD")
+        try odformat("fD")
       case "f":
-        odformat("fF")
+        try odformat("fF")
       case "H", "X":
-        odformat("x4")
+        try odformat("x4")
       case "h", "x":
-        odformat("x2")
+        try odformat("x2")
       case "I", "L", "l":
-        odformat("dL")
+        try odformat("dL")
       case "i":
-        odformat("dI")
+        try odformat("dI")
       case "j":
         // the suffix is whatever follows the number, so it has to be read while the C string is alive
         let digits = Array(optarg.utf8)
@@ -114,19 +114,19 @@ extension hexdump {
           skip *= 1073741824
         }
         if scanned.outOfRange || skip < 0 || suffix.utf8.count > 1 {
-          errx(1, "\(optarg): invalid skip amount")
+          throw CmdErr(1, "\(optarg): invalid skip amount")
         }
       case "N":
         length = atoi(optarg)
         if length <= 0 {
-          errx(1, "\(optarg): invalid length")
+          throw CmdErr(1, "\(optarg): invalid length")
         }
       case "O":
-        odformat("o4")
+        try odformat("o4")
       case "s":
-        odformat("d2")
+        try odformat("d2")
       case "t":
-        odformat(optarg)
+        try odformat(optarg)
       case "v":
           opts.vflag = .ALL
       case "?":
@@ -137,7 +137,7 @@ extension hexdump {
     }
     
     if fsArray.count == 2 {
-      odformat("oS")
+      try odformat("oS")
     }
     
     opts.args = Array.SubSequence( go.remaining )
@@ -249,7 +249,7 @@ extension hexdump {
     opts.args = opts.args.count == 1 ? [] : opts.args.prefix(1)
   }
   
-  func odformat(_ fmt: String) {
+  func odformat(_ fmt: String) throws(CmdErr) {
     var fchar: Character
     var fmt = fmt
     
@@ -257,30 +257,30 @@ extension hexdump {
       fchar = fmt.removeFirst()
       switch fchar {
       case "a":
-        odadd("16/1 \"%3_u \" \"\\n\"")
+        try odadd("16/1 \"%3_u \" \"\\n\"")
       case "c":
-        odadd("16/1 \"%3_c \" \"\\n\"")
+        try odadd("16/1 \"%3_c \" \"\\n\"")
       case "o", "u", "d", "x":
-        fmt = odformatint(fchar: fchar, fmt: fmt)
+        fmt = try odformatint(fchar: fchar, fmt: fmt)
       case "f":
-        fmt = odformatfp(fchar: fchar, fmt: fmt)
+        fmt = try odformatfp(fchar: fchar, fmt: fmt)
       default:
-        errx(1, "\(fchar): unrecognised format character")
+        throw CmdErr(1, "\(fchar): unrecognised format character")
       }
     }
   }
   
   /// Removes and returns the number at the start of `fmt`, for a size such as the 4 in "x4".
-  func odsize(_ fmt: inout String) -> Int {
+  func odsize(_ fmt: inout String) throws(CmdErr) -> Int {
     let digits = fmt.prefix { $0.isASCII && $0.isNumber }
     guard let n = Int(digits), n != 0 else {
-      errx(1, "\(fmt): invalid size")
+      throw CmdErr(1, "\(fmt): invalid size")
     }
     fmt.removeFirst(digits.count)
     return n
   }
   
-  func odformatfp(fchar: Character, fmt: String) -> String {
+  func odformatfp(fchar: Character, fmt: String) throws(CmdErr) -> String {
     var isize: Int
     var digits: Int
     var fmt = fmt
@@ -299,7 +299,7 @@ extension hexdump {
       fmt.removeFirst()
     default:
       if let firstChar = fmt.first, firstChar.isASCII, firstChar.isNumber {
-        isize = odsize(&fmt)
+        isize = try odsize(&fmt)
       }
     }
 
@@ -317,17 +317,17 @@ extension hexdump {
       if isize == MemoryLayout<CLongDouble>.size {
         digits = Int(LDBL_DIG)
       } else {
-        errx(1, "unsupported floating point size \(isize)")
+        throw CmdErr(1, "unsupported floating point size \(isize)")
       }
     }
     
     hdfmt = "%lu/%lu \" %%%d.%de \" \"\\n\"".cFormat(16 / isize, isize, digits + 8, digits)
-    odadd(hdfmt)
+    try odadd(hdfmt)
     
     return fmt
   }
   
-  func odformatint(fchar: Character, fmt: String) -> String {
+  func odformatint(fchar: Character, fmt: String) throws(CmdErr) -> String {
     var n: UInt64
     var isize: Int
     var digits: Int
@@ -350,7 +350,7 @@ extension hexdump {
       fmt.removeFirst()
     default:
       if let firstChar = fmt.first, firstChar.isASCII, firstChar.isNumber {
-        isize = odsize(&fmt)
+        isize = try odsize(&fmt)
       }
     }
     
@@ -358,7 +358,7 @@ extension hexdump {
     case 1, 2, 4, 8:
       break
     default:
-      errx(1, "unsupported int size \(isize)")
+      throw CmdErr(1, "unsupported int size \(isize)")
     }
     
     n = isize == 8 ? UInt64.max : (UInt64(1) << UInt64(8 * isize)) - 1
@@ -379,16 +379,16 @@ extension hexdump {
         }
       }
     }
-    odadd(hdfmt)
+    try odadd(hdfmt)
     
     return fmt
   }
   
-  func odadd(_ fmt: String) {
+  func odadd(_ fmt: String) throws(CmdErr) {
     if needpad {
-      add("\"" + PADDING + "\"")
+      try add("\"" + PADDING + "\"")
     }
-    add(fmt)
+    try add(fmt)
     needpad = true
   }
 }

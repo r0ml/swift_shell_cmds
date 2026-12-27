@@ -134,7 +134,7 @@ import CMigration
           name = opts.args.first
         }
         if (name == nil) {
-          err(1, "");
+          throw CmdErr(1, "");
         }
         opts.args.removeFirst()
       }
