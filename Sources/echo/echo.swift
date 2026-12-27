@@ -97,6 +97,7 @@ import CMigration
         case "t": j = "\u{9}"
         case "v": j = "\u{b}"
         case "\\": j = "\\"
+          // FIXME: implement unicode hex escape (e.g. \u{0d}
         default: j = "\\"+String(j)
       }
       res.append(contentsOf: j)

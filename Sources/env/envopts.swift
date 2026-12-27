@@ -38,25 +38,6 @@ import CMigration
 
 extension Env {
 
-  /*
-   * The is*() routines take a parameter of 'Int', but expect values in the range
-   * of unsigned char.  Define some wrappers which take a value of type 'Character',
-   * whether signed or unsigned, and ensure the value ends up in the right range.
-   */
-  /*
-   func isalnumch(_ anyChar: Character) -> Bool {
-   return isalnum(UInt8(anyChar.asciiValue ?? 0))
-   }
-
-   func isalphach(_ anyChar: Character) -> Bool {
-   return isalpha(UInt8(anyChar.asciiValue ?? 0))
-   }
-
-   func isspacech(_ anyChar: Character) -> Bool {
-   return isspace(UInt8(anyChar.asciiValue ?? 0))
-   }
-   */
-
   /**
    * Routine to split a string into multiple parameters, while recognizing a
    * few special characters.  It recognizes both single and double-quoted

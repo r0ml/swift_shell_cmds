@@ -201,10 +201,6 @@ extension hexdump {
     }
     
     var sokay: Sokay
-//    var pr: PR?
-//    var nextpr: PR?
-//    var fu: FU?
-//    var savech: CChar
     var cs: String = ""
     
     // FIXME: this should do something.

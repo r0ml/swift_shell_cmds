@@ -85,12 +85,7 @@ import Darwin
   ]
 
   var iso8601_selected: iso8601_fmt?
-
-
   let rfc2822_format = "%a, %d %b %Y %T %z"
-
-  var unix2003_std = false
-  var buf = [CChar](repeating: 0, count: 1024)
 
   struct CommandOptions {
     var argv : [String] = []
@@ -110,9 +105,6 @@ import Darwin
 
   func parseOptions() throws(CmdErr) -> CommandOptions {
     var opts = CommandOptions()
-
-    unix2003_std = true // compat_mode("bin/date", "unix2003")
-
     opts.fmt = nil
 
     let go = BSDGetopt("f:I::jnRr:uv:z:")
@@ -484,11 +476,8 @@ import Darwin
     return """
 usage: date [-jnRu] [-I[date|hours|minutes|seconds|ns]] [-f input_fmt]
             [ -z output_zone ] [-r filename|seconds] [-v[+|-]val[y|m|w|d|H|M|S]]
-""" + (unix2003_std ?
-       "\n            [[[[mm]dd]HH]MM[[cc]yy][.SS] | new_date] [+output_fmt]" :
-        "\n            [[[[[[cc]yy]mm]dd]HH]MM[.SS] | new_date] [+output_fmt]"
-)
-
+            [[[[mm]dd]HH]MM[[cc]yy][.SS] | new_date] [+output_fmt]
+"""
   }
   }
 }
