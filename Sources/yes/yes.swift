@@ -76,10 +76,10 @@ import CMigration
       do {
         try FileDescriptor.standardOutput.writeAll(line)
       } catch {
-        let code = (error as? Errno)?.rawValue ?? Errno.ioError.rawValue
+        let code = (error as? Errno) ?? Errno.ioError
         // A write to a pipe that has no reader kills a C program, unless the signal is ignored.  Here the signal for
         // the process may be taken by another thread a little later, so the death is brought about at once.
-        if code == Errno.brokenPipe.rawValue && Signal.brokenPipe.hasDefaultAction {
+        if code == Errno.brokenPipe && Signal.brokenPipe.hasDefaultAction {
           Signal.brokenPipe.raiseHere()
         }
         warnc(code, "stdout")

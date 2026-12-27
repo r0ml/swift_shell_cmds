@@ -251,7 +251,7 @@ import CMigration
       do {
         sb = try FilePath(buf).stat(followTargetSymlink: true)
       } catch {
-        warnc(error.rawValue, "stat(\(buf))")
+        warnc(error, "stat(\(buf))")
         exit(1)
       }
       if sb.type != .characterSpecial {
@@ -306,7 +306,7 @@ import CMigration
       if error.code == 0 {
         errx(1, "could not get size from sysctl(KERN_PROC)")
       }
-      warnc(error.code, "could not sysctl(KERN_PROC)")
+      warnc(error, "could not sysctl(KERN_PROC)")
       exit(1)
     }
     if opts.dflag {
@@ -400,7 +400,7 @@ import CMigration
           try Signal(sig).send(to: thispid)
         } catch {
           flushOut()
-          warnc(error.code, "warning: kill -\(signames[Int(sig)]) \(thispid)")
+          warnc(error, "warning: kill -\(signames[Int(sig)]) \(thispid)")
           errors = 1
         }
       }

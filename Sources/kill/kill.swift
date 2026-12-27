@@ -153,7 +153,7 @@ import CMigration
         do {
           try Signal(numsig).send(to: pid)
         } catch {
-          warnc(error.code, arg)
+          warnc(error, arg)
           errors = 1
         }
       }

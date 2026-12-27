@@ -267,7 +267,7 @@ import CMigration
 
     if scan.outOfRange {
       /* under or overflow */
-      warnc(Errno.outOfRange.rawValue, num)
+      warnc(Errno.outOfRange, num)
       exit(2)
     } else if scan.consumed < text.count {
       /* "junk" left in number */

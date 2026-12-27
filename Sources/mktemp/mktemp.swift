@@ -166,7 +166,7 @@ import CMigration
   
   /// Why a temporary file or directory couldn't be made, and the name of the last attempt.
   struct CreationFailure: Error {
-    let code: Int32
+    let code: Errno
     let name: String
   }
 
@@ -178,7 +178,7 @@ import CMigration
   /// them doesn't exist yet.  A template without trailing X's is the name itself.  Returns the name that was made.
   func createTemporary(_ template: String, directory: Bool) -> Result<String, CreationFailure> {
     if template.isEmpty {
-      return .failure(CreationFailure(code: Errno.invalidArgument.rawValue, name: template))
+      return .failure(CreationFailure(code: Errno.invalidArgument, name: template))
     }
     var stem = Substring(template)
     var slots = 0
@@ -200,14 +200,14 @@ import CMigration
         }
         return .success(name)
       } catch let error as POSIXErrno {
-        if error.code != Errno.fileExists.rawValue { return .failure(CreationFailure(code: error.code, name: name)) }
+        if error.code != Errno.fileExists.rawValue { return .failure(CreationFailure(code: Errno(rawValue:error.code), name: name)) }
       } catch let error as Errno {
-        if error != .fileExists { return .failure(CreationFailure(code: error.rawValue, name: name)) }
+        if error != .fileExists { return .failure(CreationFailure(code: error, name: name)) }
       } catch {
-        return .failure(CreationFailure(code: Errno.ioError.rawValue, name: name))
+        return .failure(CreationFailure(code: Errno.ioError, name: name))
       }
     }
-    return .failure(CreationFailure(code: Errno.fileExists.rawValue, name: name))
+    return .failure(CreationFailure(code: Errno.fileExists, name: name))
   }
 
   /// The per-user temporary directory, which ends with a slash.

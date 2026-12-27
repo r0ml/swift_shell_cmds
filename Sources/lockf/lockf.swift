@@ -51,7 +51,8 @@ func killed(_ sig: Int32) {
   do {
     try Signal(sig).send(to: processId)
   } catch {
-    warnc(error.code, "kill failed")
+    var j = FileDescriptor.standardError
+    print("kill failed", to: &j)
     exit(ExitStatus.osError)
   }
 }
@@ -193,7 +194,7 @@ func cleanup() {
       do {
         locked = try FileDescriptor(rawValue: fd).lock(wait: wait)
       } catch {
-        warnc(error.code, "cannot lock fd \(fd)")
+        warnc(Errno(rawValue: error.code), "cannot lock fd \(fd)")
         exit(ExitStatus.cantCreate)
       }
       if !locked {
@@ -223,10 +224,10 @@ func cleanup() {
       if error == .resourceTemporarilyUnavailable || error == .interrupted {
         return nil
       } else if error == .noSuchFileOrDirectory && !opts.create {
-        warnc(error.rawValue, name)
+        warnc(error, name)
         exit(ExitStatus.unavailable)
       }
-      warnc(error.rawValue, "cannot open \(name)")
+      warnc(error, "cannot open \(name)")
       exit(ExitStatus.cantCreate)
     } catch {
       errx(ExitStatus.cantCreate, "cannot open \(name): \(error)")
@@ -241,7 +242,7 @@ func cleanup() {
       if error == .noSuchFileOrDirectory || error == .interrupted {
         return
       }
-      warnc(error.rawValue, "cannot open \(name)")
+      warnc(error, "cannot open \(name)")
       exit(ExitStatus.cantCreate)
     } catch {
       errx(ExitStatus.cantCreate, "cannot open \(name): \(error)")

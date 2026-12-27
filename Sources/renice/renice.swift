@@ -173,7 +173,7 @@ import CMigration
     do {
       oldprio = try Priority.get(target)
     } catch {
-      warnc(error.code, "\(who): getpriority")
+      warnc(error, "\(who): getpriority")
       return 1
     }
     if incr {
@@ -183,7 +183,7 @@ import CMigration
     do {
       try Priority.set(prio, for: target)
     } catch {
-      warnc(error.code, "\(who): setpriority")
+      warnc(error, "\(who): setpriority")
       return 1
     }
     return 0

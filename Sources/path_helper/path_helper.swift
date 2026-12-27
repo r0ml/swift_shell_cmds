@@ -111,8 +111,14 @@ import CMigration
             for line in lines {
               append_path_segment(path: &result, segment: read_segment(line: line))
             }
+          } catch(let e as Errno) {
+            warnc(e, ent.accpath)
+            continue
+          } catch(let e as POSIXErrno) {
+            warnc(e, ent.accpath)
+            continue
           } catch {
-            warnc((error as? Errno)?.rawValue ?? (error as? POSIXErrno)?.code ?? Errno.ioError.rawValue, ent.accpath)
+            warnc(Errno.ioError, ent.accpath)
             continue
           }
         }

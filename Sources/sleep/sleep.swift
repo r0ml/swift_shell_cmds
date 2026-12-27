@@ -32,6 +32,7 @@
  */
 
 import CMigration
+import Darwin
 
 @main final class sleep : ShellCommand {
 
@@ -119,10 +120,12 @@ import CMigration
 
     // Reporting does not bother with fractions of a second.  The sleep goes on after a report.
     let reports = Signal.information.notifications()
+    var j = FileDescriptor.standardError
+    let k = programName
     let reporter = Task {
       for await _ in reports {
         let left = max(Int((deadline - clock.now).components.seconds), 0)
-        warnx("about \(left) second(s) left out of the original \(original)")
+        print("\(k): about \(left) second(s) left out of the original \(original)", to: &j)
       }
     }
     try? await Task.sleep(until: deadline, clock: clock)

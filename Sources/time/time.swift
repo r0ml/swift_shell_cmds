@@ -182,7 +182,7 @@ struct TimeFormat: Sendable {
                                       options: [.create, o.aflag ? .append : .truncate, .closeOnExec],
                                       permissions: [.ownerReadWrite, .groupReadWrite, .otherReadWrite])
       } catch {
-        warnc((error as? Errno)?.rawValue ?? Errno.ioError.rawValue, ofn)
+        warnc((error as? Errno) ?? Errno.ioError, ofn)
         throw CmdErr(1)
       }
     }
@@ -242,7 +242,7 @@ struct TimeFormat: Sendable {
     } else {
       // what the child would have said when the command could not be run, and how it would have ended
       let name = o.args[0]
-      warnc(spawnFailure, name)
+      warnc(Errno(rawValue: spawnFailure), name)
       status = (spawnFailure == ENOENT ? 127 : 126) << 8
       after = clock.now
     }

@@ -67,12 +67,12 @@ final class Val {
     return kind == .integer
   }
 
-  func assertToInteger() {
+  func assertToInteger() throws(CmdErr) {
     if kind == .string {
-      errx(ERR_EXIT, "not a decimal number: '\(text)'")
+      throw CmdErr(ERR_EXIT, "not a decimal number: '\(text)'")
     }
     if !toInteger() {
-      errx(ERR_EXIT, "operand too large: '\(text)'")
+      throw CmdErr(ERR_EXIT, "operand too large: '\(text)'")
     }
   }
 
@@ -195,24 +195,24 @@ enum Token {
   }
 
   /// Applies the operator on top of the stack to the two values on top of the other.
-  func reduce() {
+  func reduce() throws(CmdErr) {
     guard case .binary(let op)? = pending.popLast() else { syntaxError() }
     let b = values.removeLast()
     let a = values.removeLast()
-    values.append(apply(op, a, b))
+    try values.append(apply(op, a, b))
   }
 
   /// Applies every operator down to the nearest open parenthesis (or all of them).
-  func reduceToParenthesis() {
+  func reduceToParenthesis() throws(CmdErr) {
     while case .binary? = pending.last {
-      reduce()
+      try reduce()
     }
   }
 
   /// Parses and evaluates.  Operators are applied as soon as the next token cannot bind tighter than they do; when the
   /// next token cannot follow, they are applied before it is complained about (as a yacc parser does with a default
   /// reduction).
-  func evaluate() -> Val {
+  func evaluate() throws(CmdErr) -> Val {
     var expectOperand = true
     while true {
       let token = nextToken()
@@ -231,7 +231,7 @@ enum Token {
       if let op = binaryOperator(token) {
         // equal precedence is applied first too: they associate to the left
         while case .binary(let top)? = pending.last, top.precedence >= op.precedence {
-          reduce()
+          try reduce()
         }
         pending.append(.binary(op))
         expectOperand = true
@@ -239,16 +239,16 @@ enum Token {
       }
       switch token {
       case .op(let c) where c == UInt8(ascii: ")"):
-        reduceToParenthesis()
+        try reduceToParenthesis()
         guard case .open? = pending.last else { syntaxError() }
         pending.removeLast()
       case .end:
-        reduceToParenthesis()
+        try reduceToParenthesis()
         if !pending.isEmpty { syntaxError() }
         return values[0]
       default:
         // something that cannot follow a value
-        reduceToParenthesis()
+        try reduceToParenthesis()
         syntaxError()
       }
     }
@@ -256,21 +256,21 @@ enum Token {
 
   // MARK: the operations
 
-  func apply(_ op: Operator, _ a: Val, _ b: Val) -> Val {
+  func apply(_ op: Operator, _ a: Val, _ b: Val) throws(CmdErr) -> Val {
     switch op {
     case .or: return opOr(a, b)
     case .and: return opAnd(a, b)
-    case .eq: return Val(integer: compare(a, b) == 0 ? 1 : 0)
-    case .gt: return Val(integer: compare(a, b) > 0 ? 1 : 0)
-    case .lt: return Val(integer: compare(a, b) < 0 ? 1 : 0)
-    case .ge: return Val(integer: compare(a, b) >= 0 ? 1 : 0)
-    case .le: return Val(integer: compare(a, b) <= 0 ? 1 : 0)
-    case .ne: return Val(integer: compare(a, b) != 0 ? 1 : 0)
-    case .plus: return opPlus(a, b)
-    case .minus: return opMinus(a, b)
-    case .times: return opTimes(a, b)
-    case .div: return opDiv(a, b)
-    case .rem: return opRem(a, b)
+    case .eq: return try Val(integer: compare(a, b) == 0 ? 1 : 0)
+    case .gt: return try Val(integer: compare(a, b) > 0 ? 1 : 0)
+    case .lt: return try Val(integer: compare(a, b) < 0 ? 1 : 0)
+    case .ge: return try Val(integer: compare(a, b) >= 0 ? 1 : 0)
+    case .le: return try Val(integer: compare(a, b) <= 0 ? 1 : 0)
+    case .ne: return try Val(integer: compare(a, b) != 0 ? 1 : 0)
+    case .plus: return try opPlus(a, b)
+    case .minus: return try opMinus(a, b)
+    case .times: return try opTimes(a, b)
+    case .div: return try opDiv(a, b)
+    case .rem: return try opRem(a, b)
     case .colon: return opColon(a, b)
     }
   }
@@ -292,39 +292,39 @@ enum Token {
     return a
   }
 
-  func compare(_ a: Val, _ b: Val) -> Int {
+  func compare(_ a: Val, _ b: Val) throws(CmdErr) -> Int {
     if a.kind == .string || b.kind == .string {
       a.toString()
       b.toString()
       return collate(a.s, b.s)
     }
-    a.assertToInteger()
-    b.assertToInteger()
+    try a.assertToInteger()
+    try b.assertToInteger()
     if a.i > b.i { return 1 }
     if a.i < b.i { return -1 }
     return 0
   }
 
-  func opPlus(_ a: Val, _ b: Val) -> Val {
-    a.assertToInteger()
-    b.assertToInteger()
+  func opPlus(_ a: Val, _ b: Val) throws(CmdErr) -> Val {
+    try a.assertToInteger()
+    try b.assertToInteger()
     let (r, overflow) = a.i.addingReportingOverflow(b.i)
     // the sum of two positive numbers must be positive, the sum of two negative numbers must be negative
     if overflow { errx(ERR_EXIT, "overflow") }
     return Val(integer: r)
   }
 
-  func opMinus(_ a: Val, _ b: Val) -> Val {
-    a.assertToInteger()
-    b.assertToInteger()
+  func opMinus(_ a: Val, _ b: Val) throws(CmdErr) -> Val {
+    try a.assertToInteger()
+    try b.assertToInteger()
     let (r, overflow) = a.i.subtractingReportingOverflow(b.i)
     if overflow { errx(ERR_EXIT, "overflow") }
     return Val(integer: r)
   }
 
-  func opTimes(_ a: Val, _ b: Val) -> Val {
-    a.assertToInteger()
-    b.assertToInteger()
+  func opTimes(_ a: Val, _ b: Val) throws(CmdErr) -> Val {
+    try a.assertToInteger()
+    try b.assertToInteger()
     let (r, overflow) = a.i.multipliedReportingOverflow(by: b.i)
     if overflow { errx(ERR_EXIT, "overflow") }
     return Val(integer: r)
@@ -340,17 +340,17 @@ enum Token {
     }
   }
 
-  func opDiv(_ a: Val, _ b: Val) -> Val {
-    a.assertToInteger()
-    b.assertToInteger()
+  func opDiv(_ a: Val, _ b: Val) throws(CmdErr) -> Val {
+    try a.assertToInteger()
+    try b.assertToInteger()
     /* assert based on operands only, not on result */
     assertDiv(a.i, b.i)
     return Val(integer: a.i / b.i)
   }
 
-  func opRem(_ a: Val, _ b: Val) -> Val {
-    a.assertToInteger()
-    b.assertToInteger()
+  func opRem(_ a: Val, _ b: Val) throws(CmdErr) -> Val {
+    try a.assertToInteger()
+    try b.assertToInteger()
     /* pass a=1 to only check for div by zero */
     assertDiv(1, b.i)
     return Val(integer: b.i == -1 ? 0 : a.i % b.i)
@@ -420,7 +420,7 @@ enum Token {
   func runCommand() throws(CmdErr) {
     argv = options.args
 
-    let result = evaluate()
+    let result = try evaluate()
 
     let line: [UInt8]
     if result.toInteger() {

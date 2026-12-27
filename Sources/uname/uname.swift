@@ -117,7 +117,7 @@ let env_opts : [String:String] = [
       try FileDescriptor.standardOutput.writeAll(Array(output.utf8))
       output = ""
     } catch {
-      warnc((error as? Errno)?.rawValue ?? Errno.ioError.rawValue, "stdout")
+      warnc((error as? Errno) ?? Errno.ioError, "stdout")
       exit(1)
     }
   }
@@ -172,7 +172,7 @@ let env_opts : [String:String] = [
       return try Sysctl.getString(name)
     } catch {
       flushOutput()
-      warnc(error.code, "sysctl")
+      warnc(error, "sysctl")
       exit(1)
     }
   }

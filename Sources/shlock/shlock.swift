@@ -138,11 +138,6 @@ import CMigration
     }
   }
 
-  /// A warning with the description of the error that was just seen.
-  func warning(_ s: String, _ code: Int32) {
-    warnc(code, s)
-  }
-
   /// Removes the file `name`; the error number if that couldn't be done.
   func unlink(_ name: String) -> Int32? {
     do {
@@ -183,14 +178,14 @@ import CMigration
                                          options: [.create, .truncate, .exclusiveCreate, .sync],
                                          permissions: [.ownerReadWrite, .groupRead, .otherRead])
       } catch {
-        let e = (error as? Errno)?.rawValue ?? EIO
-        if e == Errno.fileExists.rawValue {
+        let e = (error as? Errno) ?? .ioError
+        if e == Errno.fileExists {
           if let u = unlink(tempname) {
-            warning("unlink(\(tempname))", u)
+            warnc(Errno(rawValue: u), "unlink(\(tempname))")
             return nil
           }
         } else {
-          warning("open(\(tempname))", e)
+          warnc(e, "open(\(tempname))")
           return nil
         }
       }
@@ -202,10 +197,10 @@ import CMigration
     do {
       try fd.writeAll(text)
     } catch {
-      warning("write(\(tempname),\(pid))", (error as? Errno)?.rawValue ?? EIO)
+      warnc( (error as? Errno) ?? .ioError, "write(\(tempname),\(pid))" )
       try? fd.close()
       if let u = unlink(tempname) {
-        warning("unlink(\(tempname))", u)
+        warnc(Errno(rawValue: u), "unlink(\(tempname))")
       }
       return nil
     }
@@ -256,9 +251,9 @@ import CMigration
     do {
       fd = try FileDescriptor.open(FilePath(file), .readOnly)
     } catch {
-      let e = (error as? Errno)?.rawValue ?? EIO
-      if e != Errno.noSuchFileOrDirectory.rawValue {
-        warning("open(\(file))", e)
+      let e = (error as? Errno) ?? .ioError
+      if e != Errno.noSuchFileOrDirectory {
+        warnc(e, "open(\(file))")
       }
       return (true, nil)  // might or might not; conservatism
     }
@@ -268,7 +263,7 @@ import CMigration
       do {
         st = try Stat(for: fd)
       } catch {
-        warning("stat(\(file))", error.code)
+        warnc(error, "stat(\(file))")
         try? fd.close()
         return (true, nil)
       }
@@ -320,7 +315,7 @@ import CMigration
           break
         } catch {
           if error.code != Errno.fileExists.rawValue {
-            warning("link(\(tmp), \(file))", error.code)
+            warnc(error, "link(\(tmp), \(file))")
             return .out
           }
         }
@@ -335,12 +330,12 @@ import CMigration
         do {
           sttmp = try FilePath(tmp).stat()
         } catch {
-          warning("stat(\(tmp))", error.rawValue)
+          warnc(error, "stat(\(tmp))")
           return .out
         }
         // We need to take another lock against the lock file to protect it against multiple removals
         if let u = unlink(tmp2), u != Errno.noSuchFileOrDirectory.rawValue {
-          warning("unlink(\(tmp2))", u)
+          warnc(Errno(rawValue: u), "unlink(\(tmp2))")
           return .out
         }
         if DateTime(stlock.st_ctim).secs >= DateTime(sttmp.st_ctim).secs {
@@ -355,14 +350,14 @@ import CMigration
           try FilePath(tmp2).createHardLink(to: FilePath(file))
         } catch {
           /* someone took our temp name! */
-          warning("link(\(file), \(tmp2))", error.code)
+          warnc(error, "link(\(file), \(tmp2))")
           return .out2
         }
         let again: Stat
         do {
           again = try FilePath(file).stat()
         } catch {
-          warning("stat(\(file))", error.rawValue)
+          warnc(error, "stat(\(file))")
           return .out2
         }
         stlock2 = again
@@ -377,7 +372,7 @@ import CMigration
 
         dprint("\(Pname): lock is invalid, removing")
         if let u = unlink(file) {
-          warning("unlink(\(file))", u)
+          warnc(Errno(rawValue: u), "unlink(\(file))")
           return .out2
         }
         if unlink(tmp2) != nil {
@@ -389,7 +384,7 @@ import CMigration
       do {
         sttmp = try FilePath(tmp).stat()
       } catch {
-        warning("stat(\(tmp))", error.rawValue)
+        warnc(error, "stat(\(tmp))")
         return .out
       }
 
@@ -404,11 +399,11 @@ import CMigration
 
     if outcome == .out2 {
       if let u = unlink(tmp2) {
-        warning("unlink(\(tmp2))", u)
+        warnc(Errno(rawValue: u), "unlink(\(tmp2))")
       }
     }
     if let u = unlink(tmp) {
-      warning("unlink(\(tmp))", u)
+      warnc(Errno(rawValue: u), "unlink(\(tmp))")
     }
 
     return retcode

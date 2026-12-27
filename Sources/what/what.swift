@@ -118,7 +118,7 @@ struct ByteReader {
           input = try FileDescriptor.open(FilePath(file), .readOnly)
         } catch {
           if !options.qflag {
-            warnc((error as? Errno)?.rawValue ?? Errno.ioError.rawValue, file)
+            warnc((error as? Errno) ?? Errno.ioError, file)
           }
           continue
         }

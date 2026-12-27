@@ -326,7 +326,7 @@ extension find {
       } catch {
         if error.code != Errno.directoryNotEmpty.rawValue {
           flushOut()
-          warnc(error.code, "-delete: rmdir(\(fts_path))")
+          warnc(error, "-delete: rmdir(\(fts_path))")
         }
       }
     } else {
@@ -334,7 +334,7 @@ extension find {
         try FilePath(entry.accpath).removeFile()
       } catch {
         flushOut()
-        warnc(error.code, "-delete: unlink(\(fts_path))")
+        warnc(error, "-delete: unlink(\(fts_path))")
       }
     }
     
@@ -451,7 +451,7 @@ extension find {
                                                  output: (.standardOutput, .standardError))
       return result.rawStatus
     } catch let error as POSIXErrno {
-      warnc(error.code, argv[0])
+      warnc(error, argv[0])
       if Environment["FIND_DEBUG_SPAWN"] != nil {
         spawnDiagnostic(argv[0], cd: cd, code: error.code)
       }

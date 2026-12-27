@@ -97,7 +97,7 @@ import CMigration
     do {
       current = try Priority.get()
     } catch {
-      warnc(error.code, "getpriority")
+      warnc(error, "getpriority")
       current = nil
     }
     if let current {
@@ -106,7 +106,7 @@ import CMigration
       do {
         try Priority.set(priority)
       } catch {
-        warnc(error.code, "setpriority")
+        warnc(error, "setpriority")
       }
     }
     let command = options.args[0]

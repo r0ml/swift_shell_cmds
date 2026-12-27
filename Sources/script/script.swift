@@ -182,7 +182,7 @@ struct BufferElement {
         opts.flushtime = atoi(optarg)
         if opts.flushtime < 0 {
           // (what err(3) says with no error: "Undefined error: 0")
-          warnc(0, "invalid flush time \(opts.flushtime)")
+          warnc(Errno(rawValue: 0), "invalid flush time \(opts.flushtime)")
           exit(1)
         }
       case "T":
@@ -225,7 +225,7 @@ struct BufferElement {
     fscript = f
 
     if o.pflg {
-      await playback(f)
+      try await playback(f)
     }
 
     // the terminal this is run from, if it is one: the pseudo-terminal is made like it
@@ -236,7 +236,7 @@ struct BufferElement {
       size = FileDescriptor.standardInput.terminalSize
     } catch {
       if Errno(rawValue: error.code) != .inappropriateIOCTLForDevice && Errno(rawValue: error.code) != .operationNotSupportedByDevice { /* For debugger. */
-        fail(error.code, "tcgetattr/ioctl")
+        throw CmdErr(1, POSIXErrno(error.code, fn: "tcgetattr/ioctl").localizedDescription)
       }
     }
     if size == nil {
@@ -246,14 +246,14 @@ struct BufferElement {
     do {
       pty = try PseudoTerminal(attributes: attributes, size: size)
     } catch {
-      fail(error.code, "openpty")
+      throw CmdErr(1, POSIXErrno(error.code, fn: "openpty").localizedDescription)
     }
     master = pty.master
     savedTerminal = attributes
     do {
       try master.makeNonBlocking()
     } catch {
-      fail(error.rawValue, "master F_SETFL")
+      throw CmdErr(1, POSIXErrno(error.rawValue, fn: "master F_SETFL").localizedDescription)
     }
     // the command is to have only the terminal
     for fd in [master!, pty.slave, fscript!] {
@@ -288,11 +288,12 @@ struct BufferElement {
   }
 
   /// Ends the run because of an error with the given `errno`: "script: what: reason", exiting with status 1.
-  func fail(_ code: Int32, _ what: String) -> Never {
+/*  func fail(_ code: Int32, _ what: String) -> Never {
     warnc(code, what)
     exit(1)
   }
-
+*/
+  
   /// Starts the command (or the shell) with the slave as its terminal: standard streams and controlling terminal.
   /// Returns its process id; zero if it could not be started, in which case what went wrong has been written to the
   /// terminal, and the command can be taken to have exited with status 1.
@@ -397,7 +398,7 @@ struct BufferElement {
             if error == .wouldBlock || error == .interrupted {
               break
             }
-            warnc(error.rawValue, "write master")
+            warnc(error, "write master")
             done(1)
           }
           if cc == 0 {
@@ -523,14 +524,14 @@ struct BufferElement {
   }
 
   /// Makes the terminal raw, with signals still sent, for the playback; it is set back at the end.
-  func termset() {
+  func termset() throws(CmdErr) {
     let out = FileDescriptor.standardOutput
     let attributes: TerminalAttributes
     do {
       attributes = try out.terminalAttributes()
     } catch {
       if Errno(rawValue: error.code) != .inappropriateIOCTLForDevice && Errno(rawValue: error.code) != .operationNotSupportedByDevice { /* For debugger. */
-        fail(error.code, "tcgetattr")
+        throw CmdErr(1, POSIXErrno(error.code, fn: "tcgetattr").localizedDescription)
       }
       return
     }
@@ -541,7 +542,7 @@ struct BufferElement {
     try? out.setTerminalAttributes(raw, when: .now)
   }
 
-  func playback(_ fp : FileDescriptor) async -> Never {
+  func playback(_ fp : FileDescriptor) async throws(CmdErr) -> Never {
     // (seconds, nanoseconds) of the time of the last record that was shown, and of this one
     var tsi = (sec: 0, nsec: 0)
     var tso = (sec: 0, nsec: 0)
@@ -592,7 +593,7 @@ struct BufferElement {
         }
         tsi = tso
         consume(fp, stampx.scr_len, reg)
-        termset()
+        try termset()
         onExit { termreset() }
       case .e:
         termreset()

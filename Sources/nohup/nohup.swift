@@ -117,7 +117,7 @@ let EXIT_MISC = 127
     do {
       _ = try output.duplicate(as: .standardOutput)
     } catch {
-      warnc((error as? Errno)?.rawValue ?? Errno.badFileDescriptor.rawValue, "")
+      warnc((error as? Errno) ?? Errno.badFileDescriptor, "")
       exit(EXIT_MISC)
     }
 

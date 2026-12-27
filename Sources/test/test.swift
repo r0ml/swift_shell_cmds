@@ -14,10 +14,6 @@
 
 import CMigration
 
-/// Complaints end the program with status 2.
-func error(_ msg : String) -> Never {
-  errx(2, msg)
-}
 
 /* test(1) accepts the following grammar:
 	oexpr	::= aexpr | aexpr "-o" oexpr ;
@@ -194,7 +190,7 @@ let opsm2: [t_op] = [
     let name = args[0].split(separator: "/", omittingEmptySubsequences: false).last.map(String.init) ?? args[0]
     if name == "[" {
       if args.removeLast() != "]" {
-        error("missing ]")
+        throw CmdErr(2, "missing ]")
       }
     }
 
@@ -213,14 +209,14 @@ let opsm2: [t_op] = [
       /* Things like ! "" -o x do not fit in the normal grammar. */
       nargc -= 1
       t_wp += 1
-      res = oexpr(t_lex(argv[t_wp]))
+      res = try oexpr(t_lex(argv[t_wp]))
     } else {
-      res = !oexpr(t_lex(argv[t_wp]))
+      res = try !oexpr(t_lex(argv[t_wp]))
     }
 
     nargc -= 1
     if nargc > 0 {
-      syntax(argv[t_wp], "unexpected operator")
+      try syntax(argv[t_wp], "unexpected operator")
     }
 
     if res {
@@ -228,18 +224,18 @@ let opsm2: [t_op] = [
     }
   }
 
-  func syntax(_ op: String?, _ msg: String) -> Never {
+  func syntax(_ op: String?, _ msg: String) throws(CmdErr) -> Never {
     if let op, !op.isEmpty {
-      error("\(op): \(msg)")
+      throw CmdErr(2, "\(op): \(msg)")
     } else {
-      error(msg)
+      throw CmdErr(2, msg)
     }
   }
 
-  func oexpr(_ n: token) -> Bool {
-    let res = aexpr(n)
+  func oexpr(_ n: token) throws(CmdErr) -> Bool {
+    let res = try aexpr(n)
     if t_lex(advance()) == .BOR {
-      let r = oexpr(t_lex(advance()))
+      let r = try oexpr(t_lex(advance()))
       return r || res
     }
     t_wp -= 1
@@ -247,10 +243,10 @@ let opsm2: [t_op] = [
     return res
   }
 
-  func aexpr(_ n: token) -> Bool {
-    let res = nexpr(n)
+  func aexpr(_ n: token) throws(CmdErr) -> Bool {
+    let res = try nexpr(n)
     if t_lex(advance()) == .BAND {
-      let r = aexpr(t_lex(advance()))
+      let r = try aexpr(t_lex(advance()))
       return r && res
     }
     t_wp -= 1
@@ -258,14 +254,14 @@ let opsm2: [t_op] = [
     return res
   }
 
-  func nexpr(_ n: token) -> Bool {
+  func nexpr(_ n: token) throws(CmdErr) -> Bool {
     if n == .UNOT {
-      return !nexpr(t_lex(advance()))
+      return try !nexpr(t_lex(advance()))
     }
-    return primary(n)
+    return try primary(n)
   }
 
-  func primary(_ n: token) -> Bool {
+  func primary(_ n: token) throws(CmdErr) -> Bool {
     if n == .EOI {
       return false  /* missing expression */
     }
@@ -276,9 +272,9 @@ let opsm2: [t_op] = [
         parenlevel -= 1
         return false  /* missing expression */
       }
-      let res = oexpr(nn)
+      let res = try oexpr(nn)
       if t_lex(advance()) != .RPAREN {
-        syntax(nil, "closing paren expected")
+        try syntax(nil, "closing paren expected")
       }
       parenlevel -= 1
       return res
@@ -287,7 +283,7 @@ let opsm2: [t_op] = [
       /* unary expression */
       nargc -= 1
       if nargc == 0 {
-        syntax(nil, "argument expected")  /* impossible */
+        try syntax(nil, "argument expected")  /* impossible */
       }
       t_wp += 1
       let operand = argv[t_wp]!
@@ -297,7 +293,7 @@ let opsm2: [t_op] = [
       case .STRNZ:
         return !operand.isEmpty
       case .FILTT:
-        return FileDescriptor(rawValue: getn(operand)).isTerminal
+        return try FileDescriptor(rawValue: getn(operand)).isTerminal
       default:
         return filstat(operand, n)
       }
@@ -305,18 +301,18 @@ let opsm2: [t_op] = [
 
     let nn = t_lex(nargc > 0 ? argv[t_wp + 1] : nil)
     if nn.kind == token_types.BINOP.rawValue {
-      return binop(nn)
+      return try binop(nn)
     }
 
     return !argv[t_wp]!.isEmpty
   }
 
-  func binop(_ n: token) -> Bool {
+  func binop(_ n: token) throws(CmdErr) -> Bool {
     let opnd1 = argv[t_wp]!
     let op = advance()
 
     guard let opnd2 = advance() else {
-      syntax(op, "argument expected")
+      try syntax(op, "argument expected")
     }
 
     // strings compare as the bytes they are made of
@@ -336,17 +332,17 @@ let opsm2: [t_op] = [
     case .STRGT:
       return compare(opnd1, opnd2) > 0
     case .INTEQ:
-      return intcmp(opnd1, opnd2) == 0
+      return try intcmp(opnd1, opnd2) == 0
     case .INTNE:
-      return intcmp(opnd1, opnd2) != 0
+      return try intcmp(opnd1, opnd2) != 0
     case .INTGE:
-      return intcmp(opnd1, opnd2) >= 0
+      return try intcmp(opnd1, opnd2) >= 0
     case .INTGT:
-      return intcmp(opnd1, opnd2) > 0
+      return try intcmp(opnd1, opnd2) > 0
     case .INTLE:
-      return intcmp(opnd1, opnd2) <= 0
+      return try intcmp(opnd1, opnd2) <= 0
     case .INTLT:
-      return intcmp(opnd1, opnd2) < 0
+      return try intcmp(opnd1, opnd2) < 0
     case .FILNT:
       return newerf(opnd1, opnd2)
     case .FILOT:
@@ -495,7 +491,7 @@ let opsm2: [t_op] = [
 
   /// A number, or a complaint: what the text is must be a whole decimal number (as `strtol(3)` reads one: white
   /// space and a sign may come first), with only white space after it.
-  func number(_ text: String) -> Int {
+  func number(_ text: String) throws(CmdErr) -> Int {
     func isSpace(_ b: UInt8) -> Bool { b == 0x20 || (b >= 0x09 && b <= 0x0d) }
     let bytes = Array(text.utf8)
     var i = 0
@@ -505,32 +501,32 @@ let opsm2: [t_op] = [
     let digitsStart = i
     while i < bytes.count && bytes[i] >= 0x30 && bytes[i] <= 0x39 { i += 1 }
     if i == digitsStart {
-      error("\(text): bad number")
+      throw CmdErr(2, "\(text): bad number")
     }
     // (too big a number is reported before anything left over)
     guard let value = Int(String(decoding: bytes[start..<i], as: UTF8.self)) else {
-      error("\(text): out of range")
+      throw CmdErr(2, "\(text): out of range")
     }
     while i < bytes.count && isSpace(bytes[i]) { i += 1 }
     if i != bytes.count {
-      error("\(text): bad number")
+      throw CmdErr(2, "\(text): bad number")
     }
     return value
   }
 
   /// atoi with error detection
-  func getn(_ s: String) -> Int32 {
-    Int32(truncatingIfNeeded: number(s))
+  func getn(_ s: String) throws(CmdErr) -> Int32 {
+    Int32(truncatingIfNeeded: try number(s))
   }
 
   /// atoi with error detection and 64 bit range
-  func getq(_ s: String) -> Int {
-    number(s)
+  func getq(_ s: String) throws(CmdErr) -> Int {
+    try number(s)
   }
 
-  func intcmp(_ s1 : String, _ s2 : String) -> Int {
-    let q1 = getq(s1)
-    let q2 = getq(s2)
+  func intcmp(_ s1 : String, _ s2 : String) throws(CmdErr) -> Int {
+    let q1 = try getq(s1)
+    let q2 = try getq(s2)
 
     if q1 > q2 {
       return 1

@@ -634,7 +634,7 @@ struct ByteReader {
       // If we couldn't invoke the utility wait until all other children have exited before exiting with 126 or 127
       // without reading any further input.
       waitchildren(text(argv[0]), true)
-      warnc(error.code, text(argv[0]))
+      warnc(error, text(argv[0]))
       exit(Errno(rawValue: error.code) == .noSuchFileOrDirectory ? 127 : 126)
     }
   }
@@ -672,7 +672,7 @@ struct ByteReader {
       } catch {
         // (no children is not an error)
         if Errno(rawValue: error.code) != .noChildProcess {
-          warnc(error.code, "waitpid")
+          warnc(error, "waitpid")
           exit(1)
         }
         found = nil

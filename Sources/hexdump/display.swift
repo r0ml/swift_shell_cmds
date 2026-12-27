@@ -253,7 +253,7 @@ import CMigration
                 if n == 0 {
                     if let e = input.error {
                         flushOutput()
-                        warnc(e.rawValue, lastFile ?? "stdin")
+                        warnc(e, lastFile ?? "stdin")
                     }
                     ateof = true
                     continue
@@ -305,7 +305,7 @@ import CMigration
                     didStdin = true
                     if let e = input.open(aa) {
                         flushOutput()
-                        warnc(e.rawValue, aa)
+                        warnc(e, aa)
                         exitval = 1
                         opts.args = opts.args.dropFirst()
                         continue
@@ -341,7 +341,7 @@ import CMigration
                     sb = try input.stat()
                 } catch {
                     flushOutput()
-                    warnc(error.code, fname)
+                    warnc(error, fname)
                     exit(1)
                 }
                 if let sb, sb.type == .regular && skip > sb.size {

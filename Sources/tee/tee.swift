@@ -84,8 +84,8 @@ let outputPermissions: FilePermissions = [.ownerReadWrite, .groupReadWrite, .oth
   }
 
   /// The error number of something that was thrown.
-  func code(_ error: any Error) -> Int32 {
-    (error as? Errno)?.rawValue ?? Errno.ioError.rawValue
+  func code(_ error: any Error) -> Errno {
+    (error as? Errno) ?? Errno.ioError
   }
 
   func runCommand() throws(CmdErr) {
@@ -123,7 +123,7 @@ let outputPermissions: FilePermissions = [.ownerReadWrite, .groupReadWrite, .oth
           let e = code(error)
           // a write to a pipe that has no reader kills a C program, unless the signal is ignored; the signal for
           // the process might be taken by another thread a little later, so the death is brought about at once
-          if e == Errno.brokenPipe.rawValue && Signal.brokenPipe.hasDefaultAction {
+          if e == Errno.brokenPipe && Signal.brokenPipe.hasDefaultAction {
             Signal.brokenPipe.raiseHere()
           }
           warnc(e, p.name)

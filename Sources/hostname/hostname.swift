@@ -78,7 +78,7 @@ import CMigration
       do {
         try Sysctl.setString("kern.hostname", arg)
       } catch {
-        warnc(error.code, "sethostname")
+        warnc(error, "sethostname")
         exit(1)
       }
     } else {
@@ -86,7 +86,7 @@ import CMigration
       do {
         hostname = try Sysctl.getString("kern.hostname")
       } catch {
-        warnc(error.code, "gethostname")
+        warnc(error, "gethostname")
         exit(1)
       }
       if options.sflag != 0 {

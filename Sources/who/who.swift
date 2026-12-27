@@ -178,7 +178,7 @@ import CMigration
     do {
       try FileDescriptor.standardOutput.writeAll(pending)
     } catch {
-      warnc((error as? Errno)?.rawValue ?? Errno.ioError.rawValue, "stdout")
+      warnc((error as? Errno) ?? Errno.ioError, "stdout")
       throw CmdErr(1)
     }
   }

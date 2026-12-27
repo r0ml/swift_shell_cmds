@@ -264,7 +264,7 @@ import Darwin
     do {
       try FileDescriptor.standardOutput.writeAll(Array((buf + "\n").utf8))
     } catch {
-      warnc((error as? Errno)?.rawValue ?? Errno.ioError.rawValue, "stdout")
+      warnc((error as? Errno) ?? Errno.ioError, "stdout")
       exit(1)
     }
     exit(0)

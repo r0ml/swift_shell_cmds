@@ -68,7 +68,7 @@ import CMigration
         print(try FilePath(path).realpath().string)
       } catch {
         if !options.qflag {
-          warnc(error.code, path)
+          warnc(error, path)
         }
         rval = 1
       }
