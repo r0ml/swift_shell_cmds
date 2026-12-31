@@ -248,7 +248,7 @@ import CMigration
       do {
         sb = try FilePath(buf).stat(followTargetSymlink: true)
       } catch {
-        throw CmdErr(1, errno: error) // , "stat(\(buf))")
+        throw CmdErr(1, errno: POSIXErrno(error, reason: "stat(\(buf))"))
       }
       if sb.type != .characterSpecial {
         throw CmdErr(1, "\(buf): not a character device")

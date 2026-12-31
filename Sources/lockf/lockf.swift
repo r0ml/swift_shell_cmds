@@ -83,47 +83,53 @@ func cleanup() {
   func parseOptions() throws(CmdErr) -> CommandOptions {
     var opts = CommandOptions()
 
-    let go = BSDGetopt("knst:w")
-    while let (ch, optarg) = try usageError(go.getopt) {
-      switch ch {
-      case "k":
-        lockState.withLock { $0.keep = true }
-      case "n":
-        opts.create = false
-      case "s":
-        opts.silent = true
-      case "t":
-        // a whole decimal number that isn't negative
-        guard let seconds = parseSignedDecimal(optarg), seconds >= 0 else {
-          throw CmdErr(ExitStatus.usage, "invalid timeout \"\(optarg)\"")
+    do throws(CmdErr) {
+      let go = BSDGetopt("knst:w")
+      while let (ch, optarg) = try go.getopt() {
+        switch ch {
+          case "k":
+            lockState.withLock { $0.keep = true }
+          case "n":
+            opts.create = false
+          case "s":
+            opts.silent = true
+          case "t":
+            // a whole decimal number that isn't negative
+            guard let seconds = parseSignedDecimal(optarg), seconds >= 0 else {
+              throw CmdErr(1, "invalid timeout \"\(optarg)\"")
+            }
+            opts.waitsec = seconds
+          case "w":
+            opts.writeOnly = true
+          default:
+            throw CmdErr(1, showUsage: true)
         }
-        opts.waitsec = seconds
-      case "w":
-        opts.writeOnly = true
-      default:
-        throw CmdErr(ExitStatus.usage)
       }
+      
+      opts.args = go.remaining
+      if opts.args.isEmpty {
+        throw CmdErr(1, showUsage: true)
+      }
+      if opts.args.count == 1 && parseSignedDecimal(opts.args[0]) == nil {
+        throw CmdErr(1, "Expected fd, got '\(opts.args[0])'", showUsage: true)
+      }
+      return opts
+    } catch(var e) {
+      e.code = ExitStatus.usage
+      throw e
     }
-
-    opts.args = go.remaining
-    if opts.args.isEmpty {
-      throw CmdErr(ExitStatus.usage)
-    }
-    if opts.args.count == 1 && parseSignedDecimal(opts.args[0]) == nil {
-      throw CmdErr(ExitStatus.usage, "Expected fd, got '\(opts.args[0])'")
-    }
-    return opts
   }
 
   /// A bad option is a usage error, which has its own exit status.
-  func usageError<T>(_ f: () throws(CmdErr) -> T) throws(CmdErr) -> T {
+/*  func usageError<T>(_ f: () throws(CmdErr) -> T) throws(CmdErr) -> T {
     do {
       return try f()
     } catch {
       throw CmdErr(ExitStatus.usage, error.message)
     }
   }
-
+*/
+  
   var usage = """
     usage: lockf [-knsw] [-t seconds] file command [arguments]
            lockf [-s] [-t seconds] fd

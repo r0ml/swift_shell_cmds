@@ -323,7 +323,7 @@ struct Holder {
 
   @Test(arguments: ["x", "3x", "", "1.5", "--", "0x3", "3 3"])
   func descriptorMustBeANumber(_ arg: String) async throws {
-    try await run(status: 64, error: "Expected fd, got '\(arg)'\n" + Self.usageText, args: arg == "--" ? ["--", arg] : [arg])
+    try await run(status: 64, error: "lockf: Expected fd, got '\(arg)'\n" + Self.usageText, args: arg == "--" ? ["--", arg] : [arg])
   }
 
   @Test(arguments: ["99", " 99", "099", "+99"])
