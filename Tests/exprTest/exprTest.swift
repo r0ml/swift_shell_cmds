@@ -1012,6 +1012,6 @@ let exprRecordedResults: [([String], Int, String, String)] = [
   /// A pattern's "." is a whole character, so a multibyte letter is matched and passed on intact.
   /// (The system expr in the C locale matches one byte, and so would give [0x68, 0xc3, 0x0a].)
   @Test func multibyteCharactersAreMatchedWhole() async throws {
-    try await run(output: [0x68, 0xc3, 0xa9, 0x0a], error: "", args: "h\u{e9}llo", ":", "\\(h.\\)", env: environment)
+    try await run(output: "hé\n", error: "", args: "h\u{e9}llo", ":", "\\(h.\\)", env: environment)
   }
 }

@@ -67,13 +67,13 @@ import CMigration
   func parseOptions() throws(CmdErr) -> CommandOptions {
     var opts = CommandOptions()
     var args = Array(CommandLine.arguments.dropFirst())
-    guard !args.isEmpty else { throw CmdErr(2) }
+    guard !args.isEmpty else { throw CmdErr(2, showUsage: true) }
 
     var numsig = Signal.terminate.number
 
     if args[0] == "-l" {
       args.removeFirst()
-      if args.count > 1 { throw CmdErr(2) }
+      if args.count > 1 { throw CmdErr(2, showUsage: true) }
 
       if let arg = args.first {
         // only a string that starts with a digit is a signal number (or exit status)
@@ -96,7 +96,7 @@ import CMigration
     if args[0] == "-s" {
       args.removeFirst()
       guard let name = args.first else {
-        throw CmdErr(2, "option requires an argument -- s")
+        throw CmdErr(2, "option requires an argument -- s", showUsage: true)
       }
       if name != "0" {
         numsig = signame_to_signum(name)
@@ -132,7 +132,7 @@ import CMigration
     }
 
     if args.isEmpty {
-      throw CmdErr(2)
+      throw CmdErr(2, showUsage: true)
     }
 
     opts.action = .send(numsig, args)

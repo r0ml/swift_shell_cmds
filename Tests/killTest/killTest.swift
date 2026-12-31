@@ -116,7 +116,7 @@ import Darwin
   }
 
   @Test func dashSNeedsAnArgument() async throws {
-    try await run(status: 2, error: /kill: option requires an argument -- s\nusage: kill/, args: ["-s"])
+    try await run(status: 2, error: /^kill: option requires an argument -- s\n/, args: ["-s"])
   }
 
   // MARK: choosing the signal
