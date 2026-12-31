@@ -109,17 +109,17 @@ import CMigration
       case "?":
         fallthrough
       default:
-        throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
     opts.args = go.remaining
     
     if iswhoami && opts.args.count > 0 {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
     
     if opts.Aflag && opts.args.count > 0 {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
 
     opts.flagCount = [opts.Aflag, opts.Fflag, opts.Gflag, opts.Pflag, opts.gflag, opts.pflag, opts.uflag].count { $0 }
@@ -133,7 +133,7 @@ import CMigration
       }
         fallthrough
     default:
-      throw CmdErr(1)
+        throw CmdErr(1, showUsage: true)
     }
     return opts
   }

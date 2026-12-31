@@ -112,7 +112,7 @@ extension hexdump {
         try add("\"%07.7_Ax\n\"")
         try add("\"%07.7_ax \" 8/2 \"   %04x \" \"\\n\"")
       case "?":
-        throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       default:
         break
       }

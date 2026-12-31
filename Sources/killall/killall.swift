@@ -99,7 +99,7 @@ import CMigration
 
     if isASCIIAlpha(c) {
       if name == "help" {
-        throw CmdErr(1)
+        throw CmdErr(1, showUsage: true)
       }
       var bare = Substring(name)
       if bare.utf8.count >= 3 && bare.utf8.prefix(3).elementsEqual("SIG".utf8, by: { ($0 | 0x20) == ($1 | 0x20) }) {
@@ -134,7 +134,7 @@ import CMigration
     var opts = CommandOptions()
     let arguments = Array(CommandLine.arguments.dropFirst())
     if arguments.isEmpty {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
 
     // a -SIGNAL can be anywhere before a "--", and the last one wins
@@ -183,13 +183,13 @@ import CMigration
         opts.zflag = true
       default:
         // includes -j, which is only supported where there are jails
-        throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
 
     opts.args = go.remaining
     if opts.user == nil && opts.tty == nil && opts.cmd == nil && opts.args.isEmpty {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
     return opts
   }

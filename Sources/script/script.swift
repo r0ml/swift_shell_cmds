@@ -343,7 +343,7 @@ struct BufferElement {
   /// Ends the run because of an error: "script: what: reason", exiting with status 1.
   func die(_ error: any Error, _ what: String? = nil) throws(CmdErr) -> Never {
     let reason = (error as? Errno)?.description ?? "\(error)"
-    var se = FileDescriptor.standardError
+//    var se = FileDescriptor.standardError
     throw CmdErr(1, (what.map { "\($0): " } ?? "") + reason)
   }
 

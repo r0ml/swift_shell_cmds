@@ -55,14 +55,14 @@ import CMigration
         case "s":
           opts.suffix = optarg
         default:
-          throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
 
     opts.args = go.remaining
 
     if opts.args.count < 1 {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
 
     if opts.suffix == nil, !aflag, opts.args.count == 2 {

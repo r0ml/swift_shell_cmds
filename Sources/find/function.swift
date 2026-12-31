@@ -1159,13 +1159,13 @@ extension find {
       new.flags |= F_ATLEAST
       perm.removeFirst()
     } else if perm.hasPrefix("+") {
-      if let _ = try? FileMode(parsing: String(perm.dropFirst())) {
+      if let _ = try? FilePermissions(parsing: String(perm.dropFirst())) {
         new.flags |= F_ANY
         perm.removeFirst()
       }
     }
     
-    guard let mode = try? FileMode(parsing: perm) else {
+    guard let mode = try? FilePermissions(parsing: perm) else {
       throw CmdErr(1, "\(option.name): \(perm): illegal mode string")
     }
     

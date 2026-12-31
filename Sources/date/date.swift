@@ -161,7 +161,7 @@ import Darwin
         case "v":
           opts.v.append(optarg)
         default:
-          throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
 
@@ -186,7 +186,7 @@ import Darwin
       opts.tval = try setthetime(opts.fmt, firstArg, opts.jflag, opts.tval)
       opts.argv.removeFirst()
     } else if opts.fmt != nil {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
 
     if let firstArg = opts.argv.first, firstArg.hasPrefix("+") {

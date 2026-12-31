@@ -66,12 +66,12 @@ import CMigration
       case "P":
           opts.physical = true
       default:
-        throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
 
     if go.remaining.count > 0 {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
     return opts
   }
@@ -85,8 +85,7 @@ import CMigration
     do {
       print(try Environment.currentDirectory().string)
     } catch {
-      warnc(error, ".")
-      throw CmdErr(1)
+      throw CmdErr(1, errno: error, showUsage: true)
     }
   }
 }

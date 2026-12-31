@@ -129,7 +129,7 @@ let HAVE_REPS = 8
       case "s":
           opts.sepstring = optarg
       default:
-        throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
     
@@ -188,7 +188,7 @@ let HAVE_REPS = 8
           opts.mask |= HAVE_REPS
       }
     case 0:
-      throw CmdErr(1)
+        throw CmdErr(1, showUsage: true)
     default:
         throw CmdErr(1, "too many arguments.  What do you mean by \(opts.args[4])?")
     }

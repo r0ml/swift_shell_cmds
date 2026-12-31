@@ -140,7 +140,7 @@ var exitstatus : Int32 = 0
       case "?":
         fallthrough
       default:
-        throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
     
@@ -175,7 +175,7 @@ var exitstatus : Int32 = 0
     }
     
     if p.isEmpty {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
     
     opts.args = fl

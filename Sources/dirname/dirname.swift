@@ -63,13 +63,13 @@ import CMigration
     var opts = CommandOptions()
     let go = BSDGetopt("")
     while let (_, _) = try go.getopt() {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
 
     opts.args = go.remaining
 
     if opts.args.count < 1 {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
     return opts
   }

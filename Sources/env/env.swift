@@ -104,7 +104,7 @@ usage: env [-0iv] [-C workdir] [-P utilpath] [-S string]
       case "?":
         fallthrough
       default:
-        throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
 

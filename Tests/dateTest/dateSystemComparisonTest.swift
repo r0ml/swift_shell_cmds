@@ -2,6 +2,7 @@
 // Written by Robert M. Lefkowitz <r0ml@liberal.software> in 2026
 
 import ShellTesting
+import CMigration
 import Darwin
 
 /// Cases whose expected results were recorded from the system date, in a fixed time zone.
@@ -742,12 +743,8 @@ extension dateTest {
 
   /// Today's date (in UTC) formatted with `format`: what date fills in for the parts of a date that weren't given.
   static func today(_ format: String) -> String {
-    var now = time(nil)
-    var parts = tm()
-    gmtime_r(&now, &parts)
-    var buf = [UInt8](repeating: 0, count: 128)
-    strftime(&buf, buf.count, format, &parts)
-    return String(decoding: buf, as: UTF8.self)
+    let t = POSIXtime(local: DateTime())!
+    return t.formatted(format)
   }
 
   /// A format that doesn't give a whole date takes the rest from the current date, so what is expected depends on

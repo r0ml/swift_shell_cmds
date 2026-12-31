@@ -77,7 +77,7 @@ import CMigration
 
       if let arg = args.first {
         // only a string that starts with a digit is a signal number (or exit status)
-        guard let c = arg.utf8.first, isASCIIDigit(c) else { throw CmdErr(2) }
+        guard let c = arg.utf8.first, isASCIIDigit(c) else { throw CmdErr(2, showUsage: true) }
         guard let x = parseDecimal(arg) else { throw CmdErr(2, "illegal signal number: \(arg)") }
         numsig = Int32(truncatingIfNeeded: x)
         if numsig >= 128 {
@@ -96,7 +96,7 @@ import CMigration
     if args[0] == "-s" {
       args.removeFirst()
       guard let name = args.first else {
-        throw CmdErr(2, "\(programName): option requires an argument -- s")
+        throw CmdErr(2, "option requires an argument -- s")
       }
       if name != "0" {
         numsig = signame_to_signum(name)

@@ -113,14 +113,14 @@ func expandMagic(_ cmd: String, magic: Character, pkt: [String]) -> String {
           }
           opts.nargs = nargs
         default:
-          throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
 
     opts.args = ArraySlice(go.remaining)
 
     guard opts.args.count >= 2 else {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
     
     let n = maxMagicDigit(in: opts.args[0], magic: opts.magic)

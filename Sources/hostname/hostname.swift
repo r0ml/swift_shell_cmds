@@ -60,7 +60,7 @@ import CMigration
       case "?":
         fallthrough
       default:
-        throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
     
@@ -68,7 +68,7 @@ import CMigration
     
     
     if opts.args.count > 1 || (opts.sflag != 0 && opts.dflag != 0) {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
     return opts
   }
