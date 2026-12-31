@@ -43,7 +43,7 @@ import CMigration
 
   func parseOptions() async throws(CmdErr) -> Void {
     if CommandLine.argc != 1 {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
   }
 
