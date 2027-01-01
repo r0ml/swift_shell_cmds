@@ -96,7 +96,7 @@ import CMigration
         }
       } catch {
         var se = FileDescriptor.standardError
-        print(error.message, to: &se)
+        print("\(programName): \(error.message)", to: &se)
         errflg += 1
       }
     }
