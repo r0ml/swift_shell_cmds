@@ -57,15 +57,16 @@ let EXIT_MISC = 127
     let first: (Character, String)?
     do {
       first = try go.getopt()
-    } catch {
-      throw CmdErr(EXIT_MISC, error.message)
+    } catch(var e) {
+      e.code = EXIT_MISC
+      throw e
     }
     if first != nil {
-      throw CmdErr(EXIT_MISC)
+      throw CmdErr(EXIT_MISC, showUsage: true)
     }
     opts.args = go.remaining
     if opts.args.isEmpty {
-      throw CmdErr(EXIT_MISC)
+      throw CmdErr(EXIT_MISC, showUsage: true)
     }
     return opts
   }

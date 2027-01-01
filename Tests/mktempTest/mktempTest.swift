@@ -79,9 +79,10 @@ import ShellTesting
     defer { rm(tdir) }
     try? Environment.setenv("TMPDIR", tdir.string)
     try await run(args: "-t", "foo") { po in
+      let utd = userTemporaryDirectory ?? "/tmp"
       let rr = try po.string(encoded: .utf8).dropLast()
       defer { self.rm(FilePath(String(rr))) }
-      #expect( rr.hasPrefix(Self.userTempDirectory + "foo." ) )
+      #expect( rr.hasPrefix(utd + "foo." ) )
     }
   }
 

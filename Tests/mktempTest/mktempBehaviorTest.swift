@@ -48,13 +48,6 @@ extension mktempTest {
 
     """
 
-  /// The user's temporary directory, which ends in a slash.
-  static let userTempDirectory : String = {
-    var buf = [UInt8](repeating: 0, count: Int(CMigration.PATH_MAX))
-    confstr(_CS_DARWIN_USER_TEMP_DIR, &buf, buf.count)
-    return String(decoding: buf, as: UTF8.self)
-  }()
-
   static let alphanumerics = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
 
   /// Whether `name` is `stem` followed by `count` characters that could have replaced X.
@@ -332,32 +325,35 @@ extension mktempTest {
   func prefixInTheUserTempDirectory(_ opts: [String]) async throws {
     let d = TemplateDirectory()
     defer { d.remove() }
+    let utd = userTemporaryDirectory ?? "/tmp"
     try await run(args: opts + ["-u"], env: ["TMPDIR": d.path]) { po in
       let out = try self.lines(po)
       #expect(out.count == 1)
-      #expect(out[0].hasPrefix(Self.userTempDirectory))
-      #expect(Self.isGenerated(out[0].dropFirst(Self.userTempDirectory.count), stem: "kat.", count: 10))
+      #expect(out[0].hasPrefix(utd))
+      #expect(Self.isGenerated(out[0].dropFirst(utd.count), stem: "kat.", count: 10))
     }
     #expect(d.contents().isEmpty)
   }
 
   @Test func prefixCreatesTheFile() async throws {
+    let utd = userTemporaryDirectory ?? "/tmp"
     try await run(args: "-t", "katmade") { po in
       let name = try self.lines(po)[0]
       defer { unlink(name) }
       var st = stat()
       #expect(stat(name, &st) == 0)
       #expect(st.st_mode & 0o7777 == 0o600)
-      #expect(Self.isGenerated(name.dropFirst(Self.userTempDirectory.count), stem: "katmade.", count: 10))
+      #expect(Self.isGenerated(name.dropFirst(utd.count), stem: "katmade.", count: 10))
     }
   }
 
   @Test(arguments: [[String](), ["-d"], ["-q"]])
   func noArgumentsMeansPrefixTmp(_ opts: [String]) async throws {
+    let utd = userTemporaryDirectory ?? "/tmp"
     try await run(args: opts) { po in
       let name = try self.lines(po)[0]
       defer { if opts.contains("-d") { rmdir(name) } else { unlink(name) } }
-      #expect(Self.isGenerated(name.dropFirst(Self.userTempDirectory.count), stem: "tmp.", count: 10))
+      #expect(Self.isGenerated(name.dropFirst(utd.count), stem: "tmp.", count: 10))
       var st = stat()
       #expect(stat(name, &st) == 0)
       #expect((st.st_mode & S_IFMT) == (opts.contains("-d") ? S_IFDIR : S_IFREG))
@@ -370,19 +366,21 @@ extension mktempTest {
   }
 
   @Test func lastPrefixWins() async throws {
+    let utd = userTemporaryDirectory ?? "/tmp"
     try await run(args: "-u", "-t", "foo", "-t", "bar") { po in
       let out = try self.lines(po)
-      #expect(Self.isGenerated(out[0].dropFirst(Self.userTempDirectory.count), stem: "bar.", count: 10))
+      #expect(Self.isGenerated(out[0].dropFirst(utd.count), stem: "bar.", count: 10))
     }
   }
 
   @Test func prefixAlsoMakesTheGivenTemplates() async throws {
     let d = TemplateDirectory()
     defer { d.remove() }
+    let utd = userTemporaryDirectory ?? "/tmp"
     try await run(args: "-u", "-t", "foo", d.path + "/aXXXXXX") { po in
       let out = try self.lines(po)
       #expect(out.count == 2)
-      #expect(Self.isGenerated(out[0].dropFirst(Self.userTempDirectory.count), stem: "foo.", count: 10))
+      #expect(Self.isGenerated(out[0].dropFirst(utd.count), stem: "foo.", count: 10))
       #expect(Self.isGenerated(out[1].dropFirst(d.path.count + 1), stem: "a", count: 6))
     }
   }

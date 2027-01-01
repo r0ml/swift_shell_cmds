@@ -140,7 +140,7 @@ struct TimeFormat: Sendable {
       case "p":
         opts.pflag = true
       default:
-        throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
     opts.args = go.remaining

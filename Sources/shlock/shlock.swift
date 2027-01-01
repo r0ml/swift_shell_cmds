@@ -96,7 +96,7 @@ import CMigration
           } else {
             x += 1
             if x >= av.count {
-              throw CmdErr(1)
+              throw CmdErr(1, showUsage: true)
             }
             opts.pid = atoi(Array(av[x].utf8))
           }
@@ -107,19 +107,19 @@ import CMigration
           } else {
             x += 1
             if x >= av.count {
-              throw CmdErr(1)
+              throw CmdErr(1, showUsage: true)
             }
             opts.file = av[x]
           }
         default:
-          throw CmdErr(1)
+            throw CmdErr(1, showUsage: true)
         }
       }
       x += 1
     }
 
     if opts.file == nil || (!opts.onlyCheck && opts.pid <= 0) {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
     return opts
   }

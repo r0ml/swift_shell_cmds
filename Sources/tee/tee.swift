@@ -75,7 +75,7 @@ let outputPermissions: FilePermissions = [.ownerReadWrite, .groupReadWrite, .oth
       case "i":
         Signal.interrupt.install(.ignore)
       default:
-        throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
 

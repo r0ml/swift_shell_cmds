@@ -73,13 +73,13 @@ import CMigration
 
     let go = BSDGetopt("")
     if (try go.getopt()) != nil {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
 
     // the format and its arguments are the last ones on the command line
     let count = go.remaining.count
     if count < 1 {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
     opts.args = CommandLine.arguments.suffix(count).map { Array($0.utf8) }
     return opts
@@ -137,13 +137,13 @@ import CMigration
         }
         warn("missing format character")
         flush()
-        throw CmdErr(1)
+        throw CmdErr(1, showUsage: true)
       }
     }
 
     flush()
     if rval != 0 {
-      throw CmdErr(rval)
+      throw CmdErr(rval, showUsage: true)
     }
   }
 

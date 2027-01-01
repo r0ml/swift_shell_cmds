@@ -53,11 +53,11 @@ import Darwin
     // There are no options: whatever begins with a dash (other than "--") is an error.
     let go = BSDGetopt("")
     while let _ = try go.getopt() {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
     let args = go.remaining
     if args.isEmpty {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
 
     var seconds = 0.0
@@ -65,7 +65,7 @@ import Darwin
       seconds += parse_interval(arg)
     }
     if seconds > Double(Int32.max) {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
     opts.seconds = seconds
     return opts

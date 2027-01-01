@@ -43,7 +43,7 @@ import CMigration
   /// There are no options and no operands: whatever is given is a mistake.
   func parseOptions() throws(CmdErr) -> CommandOptions {
     if CommandLine.arguments.count > 1 {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
     return CommandOptions()
   }

@@ -53,7 +53,7 @@ import CMigration
       case "q":
         opts.qflag = true
       default:
-        throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
     // the paths are the last arguments on the command line

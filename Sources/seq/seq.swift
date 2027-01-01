@@ -106,7 +106,7 @@ import CMigration
       errflg += 1
     }
     if errflg > 0 {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
     return opts
   }

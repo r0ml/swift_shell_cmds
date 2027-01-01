@@ -241,16 +241,16 @@ struct ByteReader {
       case "0":
         opts.zflag = true
       default:
-        throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
     opts.args = go.remaining
 
     if !opts.Iflag && opts.Rflag != 0 {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
     if !opts.Iflag && opts.Sflag != 0 {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
     if opts.Iflag && opts.Rflag == 0 {
       opts.Rflag = 5
@@ -259,7 +259,7 @@ struct ByteReader {
       opts.Sflag = 255
     }
     if opts.xflag && !opts.nflag {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
     if opts.Iflag || opts.Lflag != 0 {
       opts.xflag = true

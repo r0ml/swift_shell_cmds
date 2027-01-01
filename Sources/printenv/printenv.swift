@@ -46,7 +46,7 @@ import CMigration
     var opts = CommandOptions()
     let go = BSDGetopt("")
     if (try go.getopt()) != nil {
-        throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
     opts.args = go.remaining
     return opts

@@ -155,13 +155,13 @@ import CMigration
       case "s":
           opts.style = .sh
       default:
-        throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
 
     opts.args = go.remaining
     if opts.args.count > 0 {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
     return opts
   }

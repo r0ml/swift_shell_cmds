@@ -79,7 +79,7 @@ struct ByteReader {
       case "s":
         opts.sflag = true
       default:
-        throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
 

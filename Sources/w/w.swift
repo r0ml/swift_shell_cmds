@@ -121,7 +121,7 @@ final class Entry {
         next = try go.getopt()
       } catch {
         // (the message of a bad option is the library's, which is then followed by the usage)
-        fputs("\(error.message)\n", stderr)
+        fputs("\(programName): \(error.message)\n", stderr)
         usageExit(opts.wcmd)
       }
       guard let (ch, _) = next else { break }

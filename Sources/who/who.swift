@@ -99,7 +99,7 @@ import CMigration
       case "u":    /* Show idle time */
         opts.uflag = true
       default:
-        throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
 
@@ -110,7 +110,7 @@ import CMigration
       args = args.dropFirst(2)
     }
     if args.count > 1 {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
     opts.file = args.first
     return opts

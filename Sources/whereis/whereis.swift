@@ -114,51 +114,48 @@ func shellOutput(_ command: String) async -> (lines: [[UInt8]], code: Int32)? {
   func parseOptions() throws(CmdErr) -> CommandOptions {
     var opts = CommandOptions()
 
-    let go = BSDGetopt("BMabfmqu")
-    scan: while let (ch, _) = try usageError(go.getopt) {
-      switch ch {
-      case "B", "M":
-        var list = [String]()
-        while let next = go.remaining.first, next != "-f", next != "-B", next != "-M" {
-          decolonify(next, &list)
-          go.skip()
+    do throws(CmdErr) {
+      let go = BSDGetopt("BMabfmqu")
+      scan: while let (ch, _) = try go.getopt() {
+        switch ch {
+          case "B", "M":
+            var list = [String]()
+            while let next = go.remaining.first, next != "-f", next != "-B", next != "-M" {
+              decolonify(next, &list)
+              go.skip()
+            }
+            if ch == "B" {
+              opts.bindirs = list
+            } else {
+              opts.mandirs = list
+            }
+          case "a":
+            opts.opt_a = true
+          case "b":
+            opts.opt_b = true
+          case "f":
+            break scan
+          case "m":
+            opts.opt_m = true
+          case "q":
+            opts.opt_q = true
+          case "u":
+            opts.opt_u = true
+          default:
+            throw CmdErr(EX_USAGE_STATUS, showUsage: true)
         }
-        if ch == "B" {
-          opts.bindirs = list
-        } else {
-          opts.mandirs = list
-        }
-      case "a":
-        opts.opt_a = true
-      case "b":
-        opts.opt_b = true
-      case "f":
-        break scan
-      case "m":
-        opts.opt_m = true
-      case "q":
-        opts.opt_q = true
-      case "u":
-        opts.opt_u = true
-      default:
-        throw CmdErr(EX_USAGE_STATUS)
       }
-    }
+      
+      opts.query = go.remaining
+      if opts.query.isEmpty {
+        throw CmdErr(EX_USAGE_STATUS, showUsage: true)
+      }
+    } catch(var e) {
+      e.code = EX_USAGE_STATUS
+      throw e
 
-    opts.query = go.remaining
-    if opts.query.isEmpty {
-      throw CmdErr(EX_USAGE_STATUS)
     }
     return opts
-  }
-
-  /// A bad option is a usage error, which has its own exit status.
-  func usageError<T>(_ f: () throws(CmdErr) -> T) throws(CmdErr) -> T {
-    do {
-      return try f()
-    } catch {
-      throw CmdErr(EX_USAGE_STATUS, error.message)
-    }
   }
 
   /// Provide defaults for all options and directory lists.

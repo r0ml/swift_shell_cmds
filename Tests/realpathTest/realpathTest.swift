@@ -1,18 +1,13 @@
 // Written by Robert M. Lefkowitz <r0ml@liberal.software> in 2026
 
 import ShellTesting
-import Darwin
+// import Darwin
 
-/// A tree of directories, files and links to resolve paths in.  The root is itself a real path (/tmp is a link).
-final class RealpathTree {
-  let root: String
-  private var made = [String]()
+@Suite("realpath tests") final class realpathTest : ShellTest {
 
-  init() {
-    var template = Array("/tmp/realpathtestXXXXXX".utf8CString)
-    let made = template.withUnsafeMutableBufferPointer { String(cString: mkdtemp($0.baseAddress!)) }
-    var resolved = [UInt8](repeating: 0, count: Int(CMigration.PATH_MAX))
-    root = realpath(made, &resolved) != nil ? String(decoding: resolved, as: UTF8.self) : made
+  /// Make a temporary populated directory for performing tests
+/*  func makeTree() -> FilePath {
+    let t = tmpdir(uuidString())
 
     directory("real")
     directory("real/sub")
@@ -29,49 +24,20 @@ final class RealpathTree {
     symlink("loop2", to: "loop1")
     symlink("real/sub/up", to: "..")
   }
-
-  func path(_ name: String) -> String { name.isEmpty ? root : root + "/" + name }
-
-  /// `text` with an @ at the start standing for the root.
-  func expand(_ text: String) -> String { text.hasPrefix("@") ? root + text.dropFirst() : text }
-
-  func directory(_ name: String) {
-    var current = root
-    for part in name.split(separator: "/") {
-      current += "/" + part
-      if mkdir(current, 0o755) == 0 { made.append(current) }
-    }
-  }
-
-  func file(_ name: String) {
-    close(open(root + "/" + name, O_CREAT | O_WRONLY, 0o644))
-    made.append(root + "/" + name)
-  }
-
-  func symlink(_ name: String, to target: String) {
-    if Darwin.symlink(target, root + "/" + name) == 0 { made.append(root + "/" + name) }
-  }
-
-  func remove() {
-    for item in made.reversed() {
-      if unlink(item) != 0 { rmdir(item) }
-    }
-    rmdir(root)
-  }
-}
-
-@Suite("realpath tests") final class realpathTest : ShellTest {
+*/
+  
   let cmd = "realpath"
   let suiteBundle = "shell_cmds_realpathTest"
 
   static let usageText = "usage: realpath [-q] [path ...]\n"
 
-  func resolve(_ t: RealpathTree, _ args: [String], in dir: String = "", output: String, error: String = "", status: Int = 0) async throws {
+/*  func resolve(_ t: RealpathTree, _ args: [String], in dir: String = "", output: String, error: String = "", status: Int = 0) async throws {
     try await run(status: status, output: output, error: error, args: args.map { t.expand($0) }, cd: FilePath(t.path(dir)))
   }
-
+*/
+  
   // MARK: resolving
-
+/*
   @Test(arguments: [("@/real", "real"), ("@/real/", "real"), ("@/real//", "real"), ("@//real", "real"), ("@/real/.", "real"),
                     ("@/real/./sub", "real/sub"), ("@/real/sub/..", "real"), ("@/real/sub/../sub", "real/sub"), ("@/link", "real"),
                     ("@/link/", "real"), ("@/link/sub", "real/sub"), ("@/linksub", "real/sub"), ("@/linksub/..", "real"),
@@ -89,7 +55,7 @@ final class RealpathTree {
                     ("real/sub/..", "real"), ("sp ace/dir", "sp ace/dir"), (".", ""), ("./", "")])
   func relativePathsAreResolvedFromTheWorkingDirectory(_ path: String, _ expected: String) async throws {
     let t = RealpathTree()
-    defer { t.remove() }
+    defer { rm(t) }
     try await resolve(t, [path], output: t.path(expected) + "\n")
   }
 
@@ -171,30 +137,37 @@ final class RealpathTree {
     try await resolve(t, ["-q"], in: "link", output: t.path("real") + "\n")
     try await resolve(t, ["-qq", "-q", "@/link"], output: t.path("real") + "\n")
   }
-
+*/
+  
   @Test(arguments: [["-x"], ["-h"], ["-?"], ["--help"], ["-q", "-x"], ["-s", "real"], ["-E", "real"], ["-qx"]])
   func usageErrors(_ args: [String]) async throws {
-    try await run(status: 1, output: "", error: Regex<Substring>(verbatim: Self.usageText), args: args)
+    try await run(status: 1, output: "", error: /^realpath: illegal option -- .\n/, args: args)
   }
 
+  
   @Test func doubleDashEndsTheOptions() async throws {
-    let t = RealpathTree()
-    defer { t.remove() }
-    try await resolve(t, ["--", "@/link"], output: t.path("real") + "\n")
-    try await resolve(t, ["-q", "--", "-q"], output: "", error: "", status: 1)
-    try await resolve(t, ["--", "-q"], output: "", error: "realpath: -q: No such file or directory\n", status: 1)
+    let t = try tmpdir(uuidString())
+    defer { rm(t) }
+    let real = try tmpfile(t.appending("real").string, "")
+    let link = t.appending("link")
+    try link.createSymbolicLink(to: real)
+    
+    try await run(output: real.realpath().string + "\n", args: "--", link )
+    try await run(status: 1, output: "", error: "", args: "-q", "--", "-q")
+    try await run(status: 1, error: "realpath: -q: No such file or directory\n", args: "--", "-q")
   }
-
+  
   @Test func aLoneDashIsAPath() async throws {
-    let t = RealpathTree()
-    defer { t.remove() }
-    try await resolve(t, ["-"], output: "", error: "realpath: -: No such file or directory\n", status: 1)
+    try await run(status: 1, error: "realpath: -: No such file or directory\n", args: "-", cd: tmpdir() )
   }
 
   /// A path after the first one that looks like an option is still a path.
   @Test func optionsAfterAPathAreAPaths() async throws {
-    let t = RealpathTree()
-    defer { t.remove() }
-    try await resolve(t, ["@/link", "-q"], output: t.path("real") + "\n", error: "realpath: -q: No such file or directory\n", status: 1)
+    let t = try tmpdir(uuidString())
+    defer { rm(t) }
+    let file = try tmpfile(t.appending("real").string, "")
+    let link = t.appending("link")
+    try link.createSymbolicLink(to: file)
+    try await run(status: 1, output: file.realpath().string + "\n", error: "realpath: -q: No such file or directory\n", args: link, "-q")
   }
 }

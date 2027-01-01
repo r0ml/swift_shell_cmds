@@ -81,13 +81,13 @@ import CMigration
         }
         opts.niceness = n
       default:
-        throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
 
     opts.args = go.remaining
     if opts.args.isEmpty {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
     return opts
   }

@@ -94,12 +94,12 @@ let env_opts : [String:String] = [
       case "v":
         opts.flags.formUnion(.VFLAG)
       default:
-        throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
 
     if !go.remaining.isEmpty {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
 
     if opts.flags.isEmpty {

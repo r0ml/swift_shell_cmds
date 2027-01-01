@@ -75,7 +75,7 @@ func deadPid() -> pid_t {
   let cmd = "shlock"
   let suiteBundle = "shell_cmds_shlockTest"
 
-  static let usageText = "shlock: USAGE: shlock [-du] [-p PID] -f file\n"
+  static let usageText = "usage: shlock [-du] [-p PID] -f file\n"
 
   /// A process that is there for as long as the test is.
   let live = getpid()

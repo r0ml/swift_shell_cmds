@@ -53,13 +53,13 @@ import CMigration
     var opts = CommandOptions()
     var args = Array(CommandLine.arguments.dropFirst())
     if args.isEmpty {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
     if args[0] == "-n" {
       opts.incr = true
       args.removeFirst()
       if args.isEmpty {
-        throw CmdErr(1)
+        throw CmdErr(1, showUsage: true)
       }
     }
     opts.args = args
@@ -93,9 +93,7 @@ import CMigration
         case "-n":
           if haveprio {
             // a second -n, or one after the priority
-            var se = FileDescriptor.standardError
-            print(usage, to: &se)
-            throw CmdErr(1)
+            throw CmdErr(1, showUsage: true)
           }
           incr = true
           priorityNext = true
@@ -144,12 +142,10 @@ import CMigration
     }
 
     if !haveprio {
-      var se = FileDescriptor.standardError
-      print(usage, to: &se)
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
     if errs != 0 {
-      throw CmdErr(1)
+      throw CmdErr(1, showUsage: true)
     }
   }
 

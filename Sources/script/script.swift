@@ -191,7 +191,7 @@ struct BufferElement {
           opts.tstamp_fmt = optarg
         }
       default:
-        throw CmdErr(1)
+          throw CmdErr(1, showUsage: true)
       }
     }
 
