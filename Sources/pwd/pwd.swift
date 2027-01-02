@@ -85,7 +85,7 @@ import CMigration
     do {
       print(try Environment.currentDirectory().string)
     } catch {
-      throw CmdErr(1, errno: error, showUsage: true)
+      throw CmdErr(1, errno: error)
     }
   }
 }
