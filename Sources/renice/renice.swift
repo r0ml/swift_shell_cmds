@@ -93,7 +93,7 @@ import CMigration
         case "-n":
           if haveprio {
             // a second -n, or one after the priority
-            throw CmdErr(1, showUsage: true)
+            throw CmdErr(1)
           }
           incr = true
           priorityNext = true
@@ -142,10 +142,10 @@ import CMigration
     }
 
     if !haveprio {
-      throw CmdErr(1, showUsage: true)
+      throw CmdErr(1)
     }
     if errs != 0 {
-      throw CmdErr(1, showUsage: true)
+      throw CmdErr(1)
     }
   }
 
